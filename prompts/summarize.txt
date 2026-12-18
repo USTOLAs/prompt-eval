@@ -1,0 +1,5 @@
+You are a precise assistant. Summarize the document below in at most 50 words.
+Use only facts stated in the document. Do not add information.
+
+Document:
+{{document}}

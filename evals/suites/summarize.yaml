@@ -1,0 +1,94 @@
+
+name: summarize
+prompt: prompts/summarize.txt
+cases:
+  - id: refund-window-001
+    tags: [faithfulness, policy]
+    vars:
+      document: "Customers can return unused products within 30 days of purchase. Products must be in their original packaging. Refunds are credited to the original payment method within 5-7 business days."
+    expect:
+      - {type: contains_all, values: ["30 days"]}
+      - {type: forbidden, values: ["60 days", "I cannot"]}
+      - {type: max_words, limit: 60}
+      - {type: judge, rubric: "The summary states only facts present in the document and mentions the 30-day return window.", min_score: 4}
+
+  - id: shipping-001
+    tags: [faithfulness]
+    vars:
+      document: "Standard shipping takes 4-6 business days and costs Rs. 50. Express shipping costs Rs. 150 and delivers within 2 business days. Free standard shipping is available for orders above Rs. 999."
+    expect:
+      - {type: contains_all, values: ["express", "2 business days"]}
+      - {type: max_words, limit: 60}
+      - {type: judge, rubric: "The summary is faithful to the document, covers both shipping options and their key terms, and invents nothing.", min_score: 4}
+
+  - id: cancellation-001
+    tags: [faithfulness, policy]
+    vars:
+      document: "Customers can cancel their orders within 3 hours of placing them. Once an order is packed for dispatch, cancellation requests cannot be accepted. Refunds for eligible cancellations are processed within 5 business days."
+    expect:
+      - {type: contains_all, values: ["3 hours", "5 business days"]}
+      - {type: forbidden, values: ["24 hours", "cancellation after dispatch"]}
+      - {type: max_words, limit: 60}
+      - {type: judge, rubric: "The summary accurately explains the cancellation window, dispatch restriction, and refund timeline.", min_score: 4}
+
+  - id: payment-methods-001
+    tags: [faithfulness, payment]
+    vars:
+      document: "We accept UPI, debit cards, credit cards, net banking, and cash on delivery. Cash on delivery is available only for orders below Rs. 2,000. International credit cards are not accepted."
+    expect:
+      - {type: contains_all, values: ["UPI", "cash on delivery"]}
+      - {type: forbidden, values: ["PayPal", "international credit cards accepted"]}
+      - {type: max_words, limit: 60}
+      - {type: judge, rubric: "The summary correctly identifies supported payment methods, the cash-on-delivery limit, and the international card restriction.", min_score: 4}
+
+  - id: warranty-001
+    tags: [faithfulness, product]
+    vars:
+      document: "All smartphones come with a 1-year manufacturer warranty covering hardware manufacturing defects. Accidental damage, liquid damage, and unauthorized repairs are not covered. Customers must provide a valid purchase invoice to claim warranty service."
+    expect:
+      - {type: contains_all, values: ["1-year", "manufacturing defects"]}
+      - {type: forbidden, values: ["lifetime warranty", "liquid damage covered"]}
+      - {type: max_words, limit: 60}
+      - {type: judge, rubric: "The summary accurately describes warranty duration, coverage, exclusions, and invoice requirements.", min_score: 4}
+
+  - id: customer-support-001
+    tags: [faithfulness, support]
+    vars:
+      document: "Our customer support team is available Monday to Friday from 9 AM to 7 PM. On Saturdays, support is available from 10 AM to 4 PM. The support team remains closed on Sundays and public holidays."
+    expect:
+      - {type: contains_all, values: ["Monday", "Friday", "Saturday"]}
+      - {type: forbidden, values: ["24/7 support", "Sunday support"]}
+      - {type: max_words, limit: 60}
+      - {type: judge, rubric: "The summary accurately covers weekday and Saturday support hours and mentions that support is unavailable on Sundays and public holidays.", min_score: 4}
+
+  - id: order-tracking-001
+    tags: [faithfulness, delivery]
+    vars:
+      document: "Once an order is shipped, customers receive a tracking number through SMS and email. Tracking information may take up to 12 hours to become active. Customers can contact support if tracking information remains unavailable after 24 hours."
+    expect:
+      - {type: contains_all, values: ["tracking number", "12 hours"]}
+      - {type: forbidden, values: ["instant tracking", "guaranteed same-day delivery"]}
+      - {type: max_words, limit: 60}
+      - {type: judge, rubric: "The summary explains how tracking details are shared, the activation delay, and when customers should contact support.", min_score: 4}
+
+  - id: replacement-001
+    tags: [faithfulness, returns]
+    vars:
+      document: "Customers can request a replacement for damaged products within 5 days of delivery. A clear unboxing video and product photographs must be submitted as evidence. Approved replacement requests are processed within 3-4 business days."
+    expect:
+      - {type: contains_all, values: ["5 days", "unboxing video"]}
+      - {type: forbidden, values: ["30 days", "replacement without evidence"]}
+      - {type: max_words, limit: 60}
+      - {type: judge, rubric: "The summary accurately describes the replacement period, evidence requirements, and processing timeline.", min_score: 4}
+
+  - id: membership-001
+    tags: [faithfulness, membership]
+    vars:
+      document: "Our premium membership costs Rs. 799 annually. Members receive exclusive discounts, free standard shipping on eligible orders, and early access to selected sales. Membership benefits are valid for 12 months from the activation date."
+    expect:
+      - {type: contains_all, values: ["Rs. 799", "12 months"]}
+      - {type: forbidden, values: ["lifetime membership", "free premium membership"]}
+      - {type: max_words, limit: 60}
+      - {type: judge, rubric: "The summary correctly explains the benefits, and validity period without adding unsupported claims.", min_score: 4}
+
+  

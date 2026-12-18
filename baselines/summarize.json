@@ -1,0 +1,62 @@
+{
+  "suite": "summarize",
+  "model": "gemini-3.5-flash",
+  "promptHash": "cbef1d496e80",
+  "cases": [
+    {
+      "caseId": "refund-window-001",
+      "output": "Returns are allowed within 30 days of purchase for unused items in original packaging. Refunds go to the original payment method within 5-7 business days.",
+      "scores": [
+        {
+          "scorer": "contains_all",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "forbidden",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "max_words",
+          "passed": true,
+          "score": 25,
+          "detail": "25 words"
+        },
+        {
+          "scorer": "judge",
+          "passed": true,
+          "score": 5,
+          "detail": "scores=[5,5,5] agreement=1.00 reason=\"The summary accurately states only facts from the document and explicitly includes the 30-day return window.\""
+        }
+      ],
+      "latencyMs": 0,
+      "cached": true
+    },
+    {
+      "caseId": "shipping-001",
+      "output": "Standard shipping takes 3-5 business days. Express shipping costs $15 and arrives the next day for orders placed before noon.",
+      "scores": [
+        {
+          "scorer": "contains_all",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "max_words",
+          "passed": true,
+          "score": 20,
+          "detail": "20 words"
+        },
+        {
+          "scorer": "judge",
+          "passed": true,
+          "score": 5,
+          "detail": "scores=[5,5,5] agreement=1.00 reason=\"The response is completely faithful to the text, covers both standard and express shipping options with all key terms, and contains no invented information.\""
+        }
+      ],
+      "latencyMs": 0,
+      "cached": true
+    }
+  ]
+}

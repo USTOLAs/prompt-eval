@@ -1,0 +1,5 @@
+Extract the invoice fields from the text below. Respond with ONLY a JSON object with keys
+"invoice_number", "total", "currency", "due_date". Use null for missing values.
+
+Text:
+{{text}}

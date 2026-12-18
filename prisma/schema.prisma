@@ -1,0 +1,41 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Run {
+  id         Int       @id @default(autoincrement())
+  suite      String
+  model      String
+  promptHash String
+  gitSha     String?
+  passRate   Float
+  isBaseline Boolean   @default(false)
+  createdAt  DateTime  @default(now())
+  cases      CaseRow[]
+
+  @@index([suite, createdAt])
+}
+
+model CaseRow {
+  id        Int     @id @default(autoincrement())
+  runId     Int
+  run       Run     @relation(fields: [runId], references: [id], onDelete: Cascade)
+  caseId    String
+  passed    Boolean
+  output    String
+  scores    String  // JSON array of ScoreResult
+  latencyMs Float
+  cached    Boolean
+
+  @@index([runId])
+}
+
+model CacheEntry {
+  key   String @id
+  value String
+}

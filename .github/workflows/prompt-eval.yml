@@ -1,0 +1,38 @@
+name: prompt-eval
+
+on:
+  pull_request:
+    paths:
+      - "prompts/**"
+      - "evals/suites/**"
+      - "config/**"
+      - "src/lib/eval/**"
+      - "src/cli/**"
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DATABASE_URL: file:../results/ci.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: Create database
+        run: npx prisma db push --skip-generate
+      - name: Restore response cache
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: evalcache-${{ hashFiles('prompts/**', 'evals/suites/**') }}
+          restore-keys: evalcache-
+      - name: Gate all suites
+        run: npm run gate -- --report "$GITHUB_STEP_SUMMARY"

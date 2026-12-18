@@ -1,0 +1,2 @@
+{"input": "Our refund policy allows returns within 30 days of purchase.", "output": "Returns are accepted within 30 days of purchase.", "rubric": "The summary states only facts present in the document and mentions the 30-day return window.", "humanScore": 5}
+{"input": "Our refund policy allows returns within 30 days of purchase.", "output": "Returns are accepted within 60 days, and refunds are instant.", "rubric": "The summary states only facts present in the document and mentions the 30-day return window.", "humanScore": 1}

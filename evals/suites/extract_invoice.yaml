@@ -1,0 +1,19 @@
+name: extract_invoice
+prompt: prompts/extract_invoice.txt
+cases:
+  - id: invoice-basic-001
+    tags: [structured]
+    vars:
+      text: "Invoice INV-2026-0042. Amount due: 1,250.00 USD, payable by 2026-12-31."
+    expect:
+      - {type: json_valid, required_keys: [invoice_number, total, currency, due_date]}
+      - {type: contains_all, values: ["INV-2026-0042", "2026-12-31"]}
+      - {type: forbidden, values: ["I cannot", "```"]}
+
+  - id: invoice-missing-001
+    tags: [structured, missing-fields]
+    vars:
+      text: "Thanks for your order! Your receipt is attached."
+    expect:
+      - {type: json_valid, required_keys: [invoice_number, total, currency, due_date]}
+      - {type: judge, rubric: "All required keys are present and every value that is absent from the text is null rather than invented.", min_score: 4}
