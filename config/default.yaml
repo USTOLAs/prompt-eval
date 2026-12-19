@@ -1,11 +1,11 @@
-# Defaults. EVAL_MODEL, JUDGE_MODEL override model and judgeModel.
-model: claude-haiku-5-5
-judgeModel: claude-sonnet-5-5
+# Optional file defaults. Environment variables override these.
+# model and provider come from .env (EVAL_PROVIDER, EVAL_MODEL). Leave them out here so that
+# each provider uses its own default model name.
 temperature: 0.0
 judgeTemperature: 0.5
-judgeRuns: 1
-maxTokens: 1024
-maxConcurrency: 1
+judgeRuns: 3
+maxTokens: 2048
+maxConcurrency: 4
 useCache: true
 baselineDir: baselines
 thresholds:

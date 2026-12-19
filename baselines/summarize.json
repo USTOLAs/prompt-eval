@@ -5,7 +5,7 @@
   "cases": [
     {
       "caseId": "refund-window-001",
-      "output": "Returns are allowed within 30 days of purchase for unused items in original packaging. Refunds go to the original payment method within 5-7 business days.",
+      "output": "Unused products in their original packaging can be returned within 30 days of purchase. Refunds are credited to the original payment method within 5-7 business days.",
       "scores": [
         {
           "scorer": "contains_all",
@@ -20,14 +20,14 @@
         {
           "scorer": "max_words",
           "passed": true,
-          "score": 25,
-          "detail": "25 words"
+          "score": 26,
+          "detail": "26 words"
         },
         {
           "scorer": "judge",
           "passed": true,
           "score": 5,
-          "detail": "scores=[5,5,5] agreement=1.00 reason=\"The summary accurately states only facts from the document and explicitly includes the 30-day return window.\""
+          "detail": "scores=[5] agreement=1.00 reason=\"The response accurately summarizes only the facts provided in the source text and explicitly includes the 30-day return window.\""
         }
       ],
       "latencyMs": 0,
@@ -35,7 +35,7 @@
     },
     {
       "caseId": "shipping-001",
-      "output": "Standard shipping takes 3-5 business days. Express shipping costs $15 and arrives the next day for orders placed before noon.",
+      "output": "Standard shipping costs Rs. 50 and takes 4-6 business days, but is free for orders above Rs. 999. Express shipping costs Rs. 150 and delivers within 2 business days.",
       "scores": [
         {
           "scorer": "contains_all",
@@ -45,14 +45,224 @@
         {
           "scorer": "max_words",
           "passed": true,
-          "score": 20,
-          "detail": "20 words"
+          "score": 29,
+          "detail": "29 words"
         },
         {
           "scorer": "judge",
           "passed": true,
           "score": 5,
-          "detail": "scores=[5,5,5] agreement=1.00 reason=\"The response is completely faithful to the text, covers both standard and express shipping options with all key terms, and contains no invented information.\""
+          "detail": "scores=[5] agreement=1.00 reason=\"The response accurately and concisely summarizes all key details for both shipping options without hallucinating any information.\""
+        }
+      ],
+      "latencyMs": 0,
+      "cached": true
+    },
+    {
+      "caseId": "cancellation-001",
+      "output": "Customers can cancel orders within 3 hours of placing them, but requests are not accepted once an order is packed for dispatch. Refunds for eligible cancellations are processed within 5 business days.",
+      "scores": [
+        {
+          "scorer": "contains_all",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "forbidden",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "max_words",
+          "passed": true,
+          "score": 32,
+          "detail": "32 words"
+        },
+        {
+          "scorer": "judge",
+          "passed": true,
+          "score": 5,
+          "detail": "scores=[5] agreement=1.00 reason=\"The response accurately covers the 3-hour cancellation window, the dispatch restriction for packed orders, and the 5 business day refund timeline.\""
+        }
+      ],
+      "latencyMs": 0,
+      "cached": true
+    },
+    {
+      "caseId": "payment-methods-001",
+      "output": "Accepted payment options are UPI, debit cards, credit cards, net banking, and cash on delivery. Cash on delivery is only available for orders under Rs. 2,000. International credit cards are not accepted.",
+      "scores": [
+        {
+          "scorer": "contains_all",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "forbidden",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "max_words",
+          "passed": true,
+          "score": 32,
+          "detail": "32 words"
+        },
+        {
+          "scorer": "judge",
+          "passed": true,
+          "score": 5,
+          "detail": "scores=[5] agreement=1.00 reason=\"The response accurately covers all supported payment methods, the cash-on-delivery limit, and the restriction on international credit cards.\""
+        }
+      ],
+      "latencyMs": 0,
+      "cached": true
+    },
+    {
+      "caseId": "warranty-001",
+      "output": "All smartphones include a 1-year manufacturer warranty covering hardware manufacturing defects. Accidental damage, liquid damage, and unauthorized repairs are not covered. To claim warranty service, customers must provide a valid purchase invoice.",
+      "scores": [
+        {
+          "scorer": "contains_all",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "forbidden",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "max_words",
+          "passed": true,
+          "score": 32,
+          "detail": "32 words"
+        },
+        {
+          "scorer": "judge",
+          "passed": true,
+          "score": 5,
+          "detail": "scores=[5] agreement=1.00 reason=\"The summary accurately and completely covers the warranty duration, coverage, exclusions, and invoice requirements as stated in the source text.\""
+        }
+      ],
+      "latencyMs": 0,
+      "cached": true
+    },
+    {
+      "caseId": "customer-support-001",
+      "output": "Customer support is available Monday through Friday from 9 AM to 7 PM, and Saturdays from 10 AM to 4 PM. The support team is closed on Sundays and public holidays.",
+      "scores": [
+        {
+          "scorer": "contains_all",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "forbidden",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "max_words",
+          "passed": true,
+          "score": 31,
+          "detail": "31 words"
+        },
+        {
+          "scorer": "judge",
+          "passed": true,
+          "score": 5,
+          "detail": "scores=[5] agreement=1.00 reason=\"The response accurately covers weekday and Saturday support hours and explicitly states that support is closed on Sundays and public holidays.\""
+        }
+      ],
+      "latencyMs": 0,
+      "cached": true
+    },
+    {
+      "caseId": "order-tracking-001",
+      "output": "Once an order is shipped, customers receive a tracking number via SMS and email. Tracking information may take up to 12 hours to become active. Customers can contact support if tracking remains unavailable after 24 hours.",
+      "scores": [
+        {
+          "scorer": "contains_all",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "forbidden",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "max_words",
+          "passed": true,
+          "score": 36,
+          "detail": "36 words"
+        },
+        {
+          "scorer": "judge",
+          "passed": true,
+          "score": 5,
+          "detail": "scores=[5] agreement=1.00 reason=\"The response fully meets all rubric criteria by accurately summarizing how tracking details are shared, the activation delay, and when to contact support.\""
+        }
+      ],
+      "latencyMs": 0,
+      "cached": true
+    },
+    {
+      "caseId": "replacement-001",
+      "output": "Customers can request a replacement for damaged products within 5 days of delivery by submitting a clear unboxing video and product photographs as evidence. Approved requests are processed within 3-4 business days.",
+      "scores": [
+        {
+          "scorer": "contains_all",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "forbidden",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "max_words",
+          "passed": true,
+          "score": 32,
+          "detail": "32 words"
+        },
+        {
+          "scorer": "judge",
+          "passed": true,
+          "score": 5,
+          "detail": "scores=[5] agreement=1.00 reason=\"The response accurately and concisely covers all three required elements: the 5-day replacement period, the unboxing video/photo evidence, and the 3-4 business days processing timeline.\""
+        }
+      ],
+      "latencyMs": 0,
+      "cached": true
+    },
+    {
+      "caseId": "membership-001",
+      "output": "The premium membership costs Rs. 799 annually, with benefits valid for 12 months from activation. Members receive exclusive discounts, free standard shipping on eligible orders, and early access to selected sales.",
+      "scores": [
+        {
+          "scorer": "contains_all",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "forbidden",
+          "passed": true,
+          "detail": "ok"
+        },
+        {
+          "scorer": "max_words",
+          "passed": true,
+          "score": 31,
+          "detail": "31 words"
+        },
+        {
+          "scorer": "judge",
+          "passed": true,
+          "score": 5,
+          "detail": "scores=[5] agreement=1.00 reason=\"The response accurately details the membership benefits and validity period without adding any unsupported information.\""
         }
       ],
       "latencyMs": 0,

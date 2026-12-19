@@ -6,17 +6,33 @@ on:
       - "prompts/**"
       - "evals/suites/**"
       - "config/**"
-      - "src/lib/eval/**"
-      - "src/cli/**"
+      - "src/**"
+      - "prisma/**"
 
 jobs:
   eval:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: prompt_eval
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      DATABASE_URL: file:../results/ci.db
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/prompt_eval
+      AUTH_SECRET: ci-only-secret-not-used-in-production-0123456789
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,7 +42,9 @@ jobs:
       - run: npm ci
       - name: Unit tests
         run: npm test
-      - name: Create database
+      - name: Type check
+        run: npm run typecheck
+      - name: Create database tables
         run: npx prisma db push --skip-generate
       - name: Restore response cache
         uses: actions/cache@v4

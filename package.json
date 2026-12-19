@@ -11,7 +11,9 @@
     "db:push": "prisma db push",
     "postinstall": "prisma generate",
     "eval": "tsx src/cli/index.ts",
-    "gate": "tsx src/cli/index.ts gate --all"
+    "gate": "tsx src/cli/index.ts gate --all",
+    "setup": "prisma generate && prisma db push",
+    "doctor": "tsx src/cli/index.ts doctor"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.40.0",

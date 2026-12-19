@@ -11,6 +11,7 @@ import { runAndStore, type RunOutcome } from "../lib/eval/service";
 import { casePassed, passRate, type RunResult } from "../lib/eval/models";
 import type { JudgeContext } from "../lib/eval/scorers/judge";
 import { PrismaCache } from "../lib/eval/store";
+import { preflight } from "../lib/eval/preflight";
 
 const VALUE_OPTIONS = new Set(["--model", "--judge-model", "--report", "--log", "--suite", "--min-score"]);
 
@@ -103,8 +104,63 @@ function cmdCapture() {
   console.log(`Wrote pending cases to ${out}. Review them, then move them into the suite.`);
 }
 
+async function cmdDoctor() {
+  const cfg = loadConfig();
+  console.log("Effective configuration");
+  console.log(`  model under test : ${cfg.provider} / ${cfg.model}`);
+  console.log(`  judge            : ${cfg.judgeProvider} / ${cfg.judgeModel}\n`);
+
+  let failures = 0;
+  const problems = preflight(cfg);
+  for (const p of problems) {
+    console.log(`  [${p.level === "error" ? "fail" : "warn"}] ${p.message}`);
+    if (p.level === "error") failures++;
+  }
+  if (problems.length === 0) console.log("  [ok]   API keys present and model names match their providers");
+
+  try {
+    await prisma.run.count();
+    console.log("  [ok]   database reachable");
+  } catch (err) {
+    failures++;
+    const msg = err instanceof Error ? err.message.split("\n")[0] : String(err);
+    console.log(`  [fail] database check failed: ${msg}. Run \`npm run setup\`.`);
+  }
+
+  if (failures > 0) {
+    console.log("\nFix the failures above, then run doctor again. Live checks are skipped until then.");
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log("\nLive checks (one short request per role):");
+  const roles = [
+    { role: "model", provider: cfg.provider, model: cfg.model },
+    { role: "judge", provider: cfg.judgeProvider, model: cfg.judgeModel },
+  ];
+  for (const r of roles) {
+    try {
+      const reply = await createProvider(r.provider).complete("Reply with the single word OK.", {
+        model: r.model,
+        temperature: 0,
+        maxTokens: cfg.maxTokens,
+      });
+      if (!reply.text.trim()) throw new Error("the model returned an empty reply");
+      console.log(`  [ok]   ${r.role}: ${r.provider}/${r.model} answered`);
+    } catch (err) {
+      failures++;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.log(`  [fail] ${r.role}: ${r.provider}/${r.model}: ${msg}`);
+    }
+  }
+  console.log(failures === 0 ? "\nAll checks passed." : "\nSome checks failed. See the messages above.");
+  process.exitCode = failures === 0 ? 0 : 1;
+}
+
 async function main() {
   switch (command) {
+    case "doctor":
+      return cmdDoctor();
     case "run":
       return cmdRun();
     case "gate":

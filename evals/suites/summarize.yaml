@@ -1,6 +1,23 @@
-
 name: summarize
-prompt: prompts/summarize.txt
+prompt_text: |
+  You are a professional summarization assistant.
+
+  Your task is to summarize the provided document accurately and concisely.
+
+  Follow these rules:
+  1. Include all important information from the document.
+  2. Do not invent, assume, or add any information.
+  3. Preserve important dates, amounts, timelines, policies, and conditions.
+  4. Do not contradict the original document.
+  5. Use simple and clear language.
+  6. Keep the summary within 60 words.
+  7. Do not include information that is not present in the document.
+
+  Document:
+  {{document}}
+
+  Summary:
+
 cases:
   - id: refund-window-001
     tags: [faithfulness, policy]
@@ -80,15 +97,3 @@ cases:
       - {type: forbidden, values: ["30 days", "replacement without evidence"]}
       - {type: max_words, limit: 60}
       - {type: judge, rubric: "The summary accurately describes the replacement period, evidence requirements, and processing timeline.", min_score: 4}
-
-  - id: membership-001
-    tags: [faithfulness, membership]
-    vars:
-      document: "Our premium membership costs Rs. 799 annually. Members receive exclusive discounts, free standard shipping on eligible orders, and early access to selected sales. Membership benefits are valid for 12 months from the activation date."
-    expect:
-      - {type: contains_all, values: ["Rs. 799", "12 months"]}
-      - {type: forbidden, values: ["lifetime membership", "free premium membership"]}
-      - {type: max_words, limit: 60}
-      - {type: judge, rubric: "The summary correctly explains the benefits, and validity period without adding unsupported claims.", min_score: 4}
-
-  

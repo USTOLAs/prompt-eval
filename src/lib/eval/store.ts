@@ -3,7 +3,10 @@ import type { Cache } from "./cache";
 import { casePassed, passRate, type RunResult } from "./models";
 
 /** Persists a run and its cases. Saving a new baseline clears the flag on the previous one. */
-export async function saveRun(run: RunResult, opts: { gitSha?: string | null; isBaseline?: boolean } = {}): Promise<number> {
+export async function saveRun(
+  run: RunResult,
+  opts: { gitSha?: string | null; isBaseline?: boolean; userId?: number | null } = {},
+): Promise<number> {
   const isBaseline = opts.isBaseline ?? false;
   return prisma.$transaction(async (tx) => {
     if (isBaseline) {
@@ -17,6 +20,7 @@ export async function saveRun(run: RunResult, opts: { gitSha?: string | null; is
         gitSha: opts.gitSha ?? null,
         passRate: passRate(run),
         isBaseline,
+        userId: opts.userId ?? null,
         cases: {
           create: run.cases.map((c) => ({
             caseId: c.caseId,

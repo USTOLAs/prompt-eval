@@ -7,6 +7,33 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model User {
+  id           Int      @id @default(autoincrement())
+  email        String   @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime @default(now())
+  uploads      Upload[]
+  runs         Run[]
+}
+
+/// A YAML suite that a user submitted from the website.
+model Upload {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  filename  String
+  suiteName String
+  yaml      String
+  status    String   @default("queued") // queued | running | done | failed
+  error     String?
+  runId     Int?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt])
+}
+
 model Run {
   id         Int       @id @default(autoincrement())
   suite      String
@@ -16,9 +43,12 @@ model Run {
   passRate   Float
   isBaseline Boolean   @default(false)
   createdAt  DateTime  @default(now())
+  userId     Int?
+  user       User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
   cases      CaseRow[]
 
   @@index([suite, createdAt])
+  @@index([userId, createdAt])
 }
 
 model CaseRow {

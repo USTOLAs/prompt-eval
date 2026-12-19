@@ -1,0 +1,2821 @@
+diff --git a/.env.example b/.env.example
+index 97f65cf..18404c5 100644
+--- a/.env.example
++++ b/.env.example
+@@ -3,54 +3,61 @@
+ # Precedence for eval settings: environment variable > config/default.yaml > built-in default.
+ # ---------------------------------------------------------------------------
+ 
++# --- Accounts and sessions (required) ---------------------------------------
++# Secret that signs login sessions. Use at least 32 random characters, e.g.: openssl rand -base64 32
++AUTH_SECRET=
++# Optional. If set, people must enter this code to create an account. Useful while testing live.
++SIGNUP_INVITE_CODE=
++
+ # --- API keys: set the key for each provider you use -------------------------
+-# Anthropic: used when EVAL_PROVIDER or EVAL_JUDGE_PROVIDER is "anthropic".
+-# ANTHROPIC_API_KEY=
+-# Google Gemini: used when EVAL_PROVIDER or EVAL_JUDGE_PROVIDER is "gemini".
++# Anthropic: needed when EVAL_PROVIDER or EVAL_JUDGE_PROVIDER is "anthropic".
++ANTHROPIC_API_KEY=
++# Google Gemini: needed when EVAL_PROVIDER or EVAL_JUDGE_PROVIDER is "gemini".
+ # Create one at https://aistudio.google.com/apikey (GOOGLE_API_KEY also works).
+-GEMINI_API_KEY=your_gemini_api_key_here
+-GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
++GEMINI_API_KEY=
+ 
+-# --- Database ---------------------------------------------------------------
+-# SQLite by default. The path is relative to prisma/schema.prisma.
+-# For PostgreSQL, change the provider in prisma/schema.prisma and use e.g.
+-# postgresql://user:pass@localhost:5432/prompt_eval
+-DATABASE_URL="file:../results/evals.db"
++# --- Database (PostgreSQL) ---------------------------------------------------
++# The schema uses PostgreSQL. Example for a local database:
++DATABASE_URL="postgresql://postgres:postgres@localhost:5432/prompt_eval"
+ 
+ # --- Model under test -------------------------------------------------------
+-# Provider: "anthropic" or "gemini".
++# Provider: "anthropic" or "gemini". The model name must belong to that provider.
+ EVAL_PROVIDER=gemini
+-# Model name for that provider, e.g. gemini-3.5-flash or claude-haiku-5-5.
+ EVAL_MODEL=gemini-3.5-flash-lite
+ 
+ # --- Judge ------------------------------------------------------------------
+-# Provider for the judge: "anthropic" or "gemini". Use a strong model here.
++# Optional. Leave both commented out to use the model's provider with its default judge model.
+ # EVAL_JUDGE_PROVIDER=gemini
+ # EVAL_JUDGE_MODEL=gemini-3.5-flash-lite
+ 
++# --- Uploads from the website -----------------------------------------------
++# Runs each user may start per 24 hours. Every run calls the model, so this protects your API budget.
++EVAL_DAILY_UPLOAD_LIMIT=5
++# Largest number of cases allowed in one uploaded suite.
++EVAL_MAX_UPLOAD_CASES=25
++
+ # --- Generation -------------------------------------------------------------
+-# Temperature for generating outputs. 0 keeps runs as repeatable as possible. Range 0 to 1.
++# 0 keeps runs as repeatable as possible. Range 0 to 1.
+ EVAL_TEMPERATURE=0
+-# Maximum output tokens per generated answer. Positive integer. Gemini thinking models
+-# also draw on this budget, so keep it high enough for thinking plus the answer.
+-EVAL_MAX_TOKENS=1024
++# Output token budget for each answer and each judge call. Gemini thinking models use part of it,
++# so keep it at 2048 or higher.
++EVAL_MAX_TOKENS=2048
+ 
+ # --- Judge sampling ---------------------------------------------------------
+-# Temperature for judge samples. Above 0 so repeated judgments can disagree and be measured. Range 0 to 1.
++# Above 0 so repeated judgments can disagree and be measured. Range 0 to 1.
+ EVAL_JUDGE_TEMPERATURE=0.5
+-# Judge samples per judgment. The verdict is the majority. Positive integer, default 3.
++# Judge samples per judgment. The verdict is the majority. Positive integer.
+ EVAL_JUDGE_RUNS=3
+ 
+ # --- Execution --------------------------------------------------------------
+ # Parallel API calls per suite. Lower this if you hit rate limits. Positive integer.
+-EVAL_MAX_CONCURRENCY=8
++EVAL_MAX_CONCURRENCY=4
+ # Reuse cached responses and judge verdicts when the prompt and model are unchanged.
+ EVAL_USE_CACHE=true
+ 
+ # --- Gate -------------------------------------------------------------------
+-# Directory of committed baseline JSON files.
+ EVAL_BASELINE_DIR=baselines
+ # Minimum pass rate, from 0 to 1. The gate fails below this.
+ EVAL_PASS_RATE_THRESHOLD=0.9
+-# Significance level for regression detection, between 0 and 1 exclusive. A regression fails the gate when p < alpha.
+-EVAL_ALPHA=0.05
+\ No newline at end of file
++# Significance level for regression detection, between 0 and 1 exclusive.
++EVAL_ALPHA=0.05
+diff --git a/.github/workflows/prompt-eval.yml b/.github/workflows/prompt-eval.yml
+index b3e5b4a..fac9e99 100644
+--- a/.github/workflows/prompt-eval.yml
++++ b/.github/workflows/prompt-eval.yml
+@@ -6,17 +6,33 @@ on:
+       - "prompts/**"
+       - "evals/suites/**"
+       - "config/**"
+-      - "src/lib/eval/**"
+-      - "src/cli/**"
++      - "src/**"
++      - "prisma/**"
+ 
+ jobs:
+   eval:
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
++    services:
++      postgres:
++        image: postgres:16
++        env:
++          POSTGRES_USER: postgres
++          POSTGRES_PASSWORD: postgres
++          POSTGRES_DB: prompt_eval
++        ports:
++          - 5432:5432
++        options: >-
++          --health-cmd "pg_isready -U postgres"
++          --health-interval 5s
++          --health-timeout 5s
++          --health-retries 10
+     env:
+       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+-      DATABASE_URL: file:../results/ci.db
++      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
++      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/prompt_eval
++      AUTH_SECRET: ci-only-secret-not-used-in-production-0123456789
+     steps:
+       - uses: actions/checkout@v4
+       - uses: actions/setup-node@v4
+@@ -26,7 +42,9 @@ jobs:
+       - run: npm ci
+       - name: Unit tests
+         run: npm test
+-      - name: Create database
++      - name: Type check
++        run: npm run typecheck
++      - name: Create database tables
+         run: npx prisma db push --skip-generate
+       - name: Restore response cache
+         uses: actions/cache@v4
+diff --git a/README.md b/README.md
+index 4aa9f60..c9e9c3c 100644
+--- a/README.md
++++ b/README.md
+@@ -75,3 +75,64 @@ Change `provider` in `prisma/schema.prisma` to `postgresql`, set `DATABASE_URL`,
+ 
+ - The POST `/api/runs` route calls the model from the server. It needs `ANTHROPIC_API_KEY` set and a host that allows long requests (the route sets a 300 second limit). On Vercel-style serverless hosts, run suites with the CLI or in CI instead.
+ - Embedding-based similarity scoring is not included in this port. Add it as a scorer in `scorers/` if you need it.
++
++## Website: accounts and uploads
++
++People sign in on the website, upload a YAML suite, and get their results on the home page. They do not need the repository or the command line.
++
++1. **Sign up** at `/signup` (or sign in at `/login`).
++2. **Upload** a `.yaml` file at `/upload`. The file must write its prompt inline under `prompt_text`. File paths are refused, so uploads cannot read files on the server.
++3. The suite **runs automatically**, one upload at a time. The home page refreshes until it finishes.
++4. **Results** appear under "Latest result", and each run has a detail page at `/runs/<id>`. If a previous run of the same suite exists, the detail page lists what regressed and improved.
++
++Every user sees only their own uploads and runs. Runs use the server's API keys, so the server owner pays for them. Limits protect that budget:
++
++| Setting | Default | Meaning |
++|---|---|---|
++| `EVAL_DAILY_UPLOAD_LIMIT` | 5 | Runs per user in any 24-hour period |
++| `EVAL_MAX_UPLOAD_CASES` | 25 | Cases allowed in one upload |
++| `SIGNUP_INVITE_CODE` | (unset) | If set, sign-up requires this code |
++
++### Example upload
++
++```yaml
++name: refund-policy
++prompt_text: |
++  Summarize the document below in at most 50 words.
++  Use only facts stated in the document.
++
++  Document:
++  {{document}}
++
++cases:
++  - id: refund-window
++    vars:
++      document: "Returns are accepted within 30 days of purchase."
++    expect:
++      - {type: contains_all, values: ["30 days"]}
++      - {type: forbidden, values: ["60 days"]}
++      - {type: judge, rubric: "States only facts from the document.", min_score: 4}
++```
++
++### Setup for the website
++
++Add these to `.env` (see `.env.example`):
++
++- `AUTH_SECRET`: at least 32 random characters. Generate one with `openssl rand -base64 32`. The site will not accept sign-ins without it.
++- `DATABASE_URL`: a PostgreSQL connection string.
++
++Then:
++
++```bash
++npm install            # also runs prisma generate
++npm run setup          # creates the database tables
++npm run doctor         # checks keys, model names, the database and both providers
++npm run dev            # open http://localhost:3000
++```
++
++### Known limits
++
++- Uploads are run by one server process. If it restarts during a run, that run is marked failed, and queued uploads run again.
++- Responses are cached across users, so two users who send identical prompts share a cached answer.
++- Sign-in has no rate limiting yet. Use a strong password and an invite code while testing.
++- Each upload runs the suite synchronously in the server process. Very large suites will take a long time.
+diff --git a/config/default.yaml b/config/default.yaml
+index 239249d..7f2b1ab 100644
+--- a/config/default.yaml
++++ b/config/default.yaml
+@@ -1,11 +1,11 @@
+-# Defaults. EVAL_MODEL, JUDGE_MODEL override model and judgeModel.
+-model: claude-haiku-5-5
+-judgeModel: claude-sonnet-5-5
++# Optional file defaults. Environment variables override these.
++# model and provider come from .env (EVAL_PROVIDER, EVAL_MODEL). Leave them out here so that
++# each provider uses its own default model name.
+ temperature: 0.0
+ judgeTemperature: 0.5
+-judgeRuns: 1
+-maxTokens: 1024
+-maxConcurrency: 1
++judgeRuns: 3
++maxTokens: 2048
++maxConcurrency: 4
+ useCache: true
+ baselineDir: baselines
+ thresholds:
+diff --git a/package.json b/package.json
+index 87d5b41..deb162e 100644
+--- a/package.json
++++ b/package.json
+@@ -11,7 +11,9 @@
+     "db:push": "prisma db push",
+     "postinstall": "prisma generate",
+     "eval": "tsx src/cli/index.ts",
+-    "gate": "tsx src/cli/index.ts gate --all"
++    "gate": "tsx src/cli/index.ts gate --all",
++    "setup": "prisma generate && prisma db push",
++    "doctor": "tsx src/cli/index.ts doctor"
+   },
+   "dependencies": {
+     "@anthropic-ai/sdk": "^0.40.0",
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+index 56152cc..125b5e1 100644
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -7,6 +7,33 @@ datasource db {
+   url      = env("DATABASE_URL")
+ }
+ 
++model User {
++  id           Int      @id @default(autoincrement())
++  email        String   @unique
++  name         String
++  passwordHash String
++  createdAt    DateTime @default(now())
++  uploads      Upload[]
++  runs         Run[]
++}
++
++/// A YAML suite that a user submitted from the website.
++model Upload {
++  id        Int      @id @default(autoincrement())
++  userId    Int
++  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
++  filename  String
++  suiteName String
++  yaml      String
++  status    String   @default("queued") // queued | running | done | failed
++  error     String?
++  runId     Int?
++  createdAt DateTime @default(now())
++  updatedAt DateTime @updatedAt
++
++  @@index([userId, createdAt])
++}
++
+ model Run {
+   id         Int       @id @default(autoincrement())
+   suite      String
+@@ -16,9 +43,12 @@ model Run {
+   passRate   Float
+   isBaseline Boolean   @default(false)
+   createdAt  DateTime  @default(now())
++  userId     Int?
++  user       User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+   cases      CaseRow[]
+ 
+   @@index([suite, createdAt])
++  @@index([userId, createdAt])
+ }
+ 
+ model CaseRow {
+diff --git a/src/app/actions/auth.ts b/src/app/actions/auth.ts
+new file mode 100644
+index 0000000..373b01c
+--- /dev/null
++++ b/src/app/actions/auth.ts
+@@ -0,0 +1,65 @@
++"use server";
++
++import { redirect } from "next/navigation";
++import { endSession, startSession } from "@/lib/auth/current-user";
++import { hashPassword, verifyPassword } from "@/lib/auth/password";
++import { isStrongSecret } from "@/lib/auth/session";
++import { validateLogin, validateSignup } from "@/lib/auth/validation";
++import { prisma } from "@/lib/db";
++
++const field = (formData: FormData, name: string): string => {
++  const value = formData.get(name);
++  return typeof value === "string" ? value : "";
++};
++
++const back = (path: "/login" | "/signup", message: string) => `${path}?error=${encodeURIComponent(message)}`;
++
++export async function signupAction(formData: FormData) {
++  if (!isStrongSecret(process.env.AUTH_SECRET)) {
++    redirect(back("/signup", "The server is not configured yet: AUTH_SECRET is missing in .env."));
++  }
++
++  const checked = validateSignup({
++    email: field(formData, "email"),
++    password: field(formData, "password"),
++    name: field(formData, "name"),
++  });
++  if (!checked.ok) redirect(back("/signup", checked.error));
++
++  const requiredCode = process.env.SIGNUP_INVITE_CODE?.trim();
++  if (requiredCode && field(formData, "invite").trim() !== requiredCode) {
++    redirect(back("/signup", "That invite code is not valid."));
++  }
++
++  const { email, name, password } = checked.value;
++  const existing = await prisma.user.findUnique({ where: { email } });
++  if (existing) redirect(back("/signup", "An account with this email already exists. Sign in instead."));
++
++  const user = await prisma.user.create({
++    data: { email, name, passwordHash: await hashPassword(password) },
++  });
++  await startSession(user.id);
++  redirect("/");
++}
++
++export async function loginAction(formData: FormData) {
++  if (!isStrongSecret(process.env.AUTH_SECRET)) {
++    redirect(back("/login", "The server is not configured yet: AUTH_SECRET is missing in .env."));
++  }
++
++  const checked = validateLogin({ email: field(formData, "email"), password: field(formData, "password") });
++  if (!checked.ok) redirect(back("/login", checked.error));
++
++  const user = await prisma.user.findUnique({ where: { email: checked.value.email } });
++  const ok = user ? await verifyPassword(checked.value.password, user.passwordHash) : false;
++  // The same message for both cases, so the form does not reveal which emails have accounts.
++  if (!user || !ok) redirect(back("/login", "Email or password is incorrect."));
++
++  await startSession(user.id);
++  redirect("/");
++}
++
++export async function logoutAction() {
++  await endSession();
++  redirect("/login");
++}
+diff --git a/src/app/api/health/route.ts b/src/app/api/health/route.ts
+new file mode 100644
+index 0000000..75df439
+--- /dev/null
++++ b/src/app/api/health/route.ts
+@@ -0,0 +1,14 @@
++import { NextResponse } from "next/server";
++import { prisma } from "@/lib/db";
++
++export const dynamic = "force-dynamic";
++
++/** Open to the host's health checker. Reports only whether the database answers. */
++export async function GET() {
++  try {
++    await prisma.run.count();
++    return NextResponse.json({ ok: true, database: "ok" });
++  } catch {
++    return NextResponse.json({ ok: false, database: "unreachable" }, { status: 503 });
++  }
++}
+diff --git a/src/app/api/runs/[id]/route.ts b/src/app/api/runs/[id]/route.ts
+index 469fbfe..992ed11 100644
+--- a/src/app/api/runs/[id]/route.ts
++++ b/src/app/api/runs/[id]/route.ts
+@@ -1,15 +1,19 @@
+ import { NextResponse } from "next/server";
++import { getCurrentUser } from "@/lib/auth/current-user";
+ import { prisma } from "@/lib/db";
+ 
+ export const runtime = "nodejs";
+ 
+ export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
++  const user = await getCurrentUser();
++  if (!user) return NextResponse.json({ error: "Sign in first." }, { status: 401 });
++
+   const { id } = await params;
+   const runId = Number(id);
+   if (!Number.isInteger(runId)) return NextResponse.json({ error: "invalid id" }, { status: 400 });
+ 
+-  const run = await prisma.run.findUnique({
+-    where: { id: runId },
++  const run = await prisma.run.findFirst({
++    where: { id: runId, userId: user.id },
+     include: { cases: { orderBy: { caseId: "asc" } } },
+   });
+   if (!run) return NextResponse.json({ error: "not found" }, { status: 404 });
+diff --git a/src/app/api/runs/route.ts b/src/app/api/runs/route.ts
+index 4b3f18e..1688e14 100644
+--- a/src/app/api/runs/route.ts
++++ b/src/app/api/runs/route.ts
+@@ -1,39 +1,19 @@
+ import { NextResponse } from "next/server";
++import { getCurrentUser } from "@/lib/auth/current-user";
+ import { prisma } from "@/lib/db";
+-import { runAndStore } from "@/lib/eval/service";
+ 
+ export const runtime = "nodejs";
+-export const maxDuration = 300;
+-
+-const SUITE_NAME = /^[a-z0-9_-]+$/;
+ 
++/** The signed-in user's runs, newest first. Running suites is only possible through the upload page. */
+ export async function GET() {
++  const user = await getCurrentUser();
++  if (!user) return NextResponse.json({ error: "Sign in first." }, { status: 401 });
++
+   const runs = await prisma.run.findMany({
++    where: { userId: user.id },
+     orderBy: { createdAt: "desc" },
+-    take: 200,
+-    select: { id: true, suite: true, model: true, passRate: true, isBaseline: true, gitSha: true, createdAt: true },
++    take: 100,
++    select: { id: true, suite: true, model: true, passRate: true, createdAt: true },
+   });
+   return NextResponse.json(runs);
+ }
+-
+-/** POST { "suite": "summarize" } runs evals/suites/summarize.yaml and stores the result. */
+-export async function POST(request: Request) {
+-  const body = (await request.json().catch(() => null)) as { suite?: unknown } | null;
+-  const suite = typeof body?.suite === "string" ? body.suite : "";
+-  if (!SUITE_NAME.test(suite)) {
+-    return NextResponse.json({ error: "suite must be a suite name like \"summarize\"" }, { status: 400 });
+-  }
+-
+-  try {
+-    const outcome = await runAndStore({ suitePath: `evals/suites/${suite}.yaml` });
+-    return NextResponse.json({
+-      runId: outcome.runId,
+-      passRate: outcome.result.cases.filter((c) => c.scores.every((s) => s.passed)).length / outcome.result.cases.length,
+-      regressions: outcome.comparison?.regressions ?? [],
+-      gate: outcome.gate,
+-    });
+-  } catch (err) {
+-    const message = err instanceof Error ? err.message : "run failed";
+-    return NextResponse.json({ error: message }, { status: 500 });
+-  }
+-}
+diff --git a/src/app/globals.css b/src/app/globals.css
+index 9303e61..5bd7bfc 100644
+--- a/src/app/globals.css
++++ b/src/app/globals.css
+@@ -177,3 +177,97 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: var(--surfac
+ @media (prefers-reduced-motion: reduce) {
+   * { transition: none !important; animation: none !important; }
+ }
++
++/* ---------- Site chrome, forms, tables (added for accounts and uploads) ---------- */
++
++.site-header {
++  display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
++  padding: 14px 28px; border-bottom: 1px solid var(--line); background: var(--bg);
++  position: sticky; top: 0; z-index: 5;
++}
++.site-header .brand { text-decoration: none; color: var(--ink); margin: 0; }
++.site-nav { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
++.who { color: var(--ink-2); font-size: 14px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.site-nav form { margin: 0; }
++
++.btn {
++  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
++  font: inherit; font-size: 14px; font-weight: 500; color: var(--ink); text-decoration: none;
++  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px;
++  padding: 8px 14px; cursor: pointer;
++}
++.btn:hover { border-color: var(--ink-3); }
++.btn-primary { background: var(--improve); border-color: var(--improve); color: #0c0e11; }
++.btn-primary:hover { filter: brightness(1.08); border-color: var(--improve); }
++.btn-block { width: 100%; }
++.btn:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--improve); outline-offset: 2px; }
++
++.page { max-width: 1080px; margin: 0 auto; padding: 28px 28px 120px; }
++.page-narrow { max-width: 760px; margin: 0 auto; padding: 28px 28px 120px; }
++.page-narrow h1 { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; margin: 8px 0 8px; }
++.page-narrow h2 { font-size: 16px; font-weight: 600; margin: 32px 0 10px; }
++
++.muted { color: var(--ink-3); }
++.small { font-size: 13px; }
++.mono { font-family: var(--font-mono); font-size: 13px; }
++.error-text { color: var(--regress); }
++
++.alert, .banner {
++  border-radius: 8px; padding: 10px 14px; margin: 14px 0; font-size: 14px;
++}
++.alert { background: rgba(248, 113, 113, 0.1); border: 1px solid rgba(248, 113, 113, 0.35); color: #fca5a5; }
++.banner { background: rgba(122, 167, 255, 0.1); border: 1px solid rgba(122, 167, 255, 0.35); color: #bfd4ff; }
++
++.auth-page { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
++.auth-card {
++  width: 100%; max-width: 380px; background: var(--surface); border: 1px solid var(--line);
++  border-radius: 14px; padding: 28px;
++}
++.auth-card h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; margin: 18px 0 4px; }
++.auth-card .brand { margin: 0; }
++.auth-card p.small { margin-top: 18px; }
++
++.stack { display: grid; gap: 14px; margin-top: 16px; }
++.field { display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
++.field input, .upload-form input[type="file"] {
++  font: inherit; font-size: 15px; color: var(--ink); background: var(--surface-2);
++  border: 1px solid var(--line-strong); border-radius: 8px; padding: 9px 11px;
++}
++.field input:focus { border-color: var(--improve); }
++.hint { font-size: 12px; color: var(--ink-3); }
++
++.upload-form { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 18px 0 8px; }
++
++.code-block, .output-pre {
++  font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; color: var(--ink-2);
++  background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
++  padding: 12px 14px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin: 8px 0 0;
++}
++
++.table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 14px; }
++.table th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: 12.5px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
++.table td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
++.output-cell { color: var(--ink-2); max-width: 520px; word-break: break-word; }
++
++.chip {
++  display: inline-block; font-size: 12px; font-weight: 500; border-radius: 999px;
++  padding: 2px 9px; border: 1px solid currentColor; white-space: nowrap;
++}
++.chip-pass, .chip-done { color: var(--pass); }
++.chip-fail, .chip-failed { color: var(--regress); }
++.chip-queued { color: var(--neutral); }
++.chip-running { color: var(--improve); }
++
++.empty-state { display: grid; justify-items: start; gap: 12px; padding: 12px 0; color: var(--ink-2); }
++.chart-wrap { margin: 18px 0 4px; }
++
++.case-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
++.score-list, .change-list { margin: 10px 0 0; padding-left: 18px; font-size: 14px; color: var(--ink-2); }
++.change-list { list-style: none; padding-left: 0; display: grid; gap: 8px; }
++.kpi .value-small { font-size: 18px; font-family: var(--font-sans); }
++.topline p { margin: 6px 0 0; }
++
++@media (max-width: 640px) {
++  .site-header, .page, .page-narrow { padding-left: 16px; padding-right: 16px; }
++  .who { display: none; }
++}
+diff --git a/src/app/login/page.tsx b/src/app/login/page.tsx
+new file mode 100644
+index 0000000..fc59a39
+--- /dev/null
++++ b/src/app/login/page.tsx
+@@ -0,0 +1,30 @@
++import Link from "next/link";
++import { redirect } from "next/navigation";
++import { getCurrentUser } from "@/lib/auth/current-user";
++import { loginAction } from "@/app/actions/auth";
++import { AuthLayout } from "@/components/auth-layout";
++
++export const dynamic = "force-dynamic";
++
++export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
++  if (await getCurrentUser()) redirect("/");
++  const { error } = await searchParams;
++
++  return (
++    <AuthLayout title="Sign in" subtitle="Run your prompt suites and see the results.">
++      {error && <p className="alert" role="alert">{error}</p>}
++      <form action={loginAction} className="stack">
++        <label className="field">
++          Email
++          <input name="email" type="email" autoComplete="email" required />
++        </label>
++        <label className="field">
++          Password
++          <input name="password" type="password" autoComplete="current-password" required />
++        </label>
++        <button type="submit" className="btn btn-primary btn-block">Sign in</button>
++      </form>
++      <p className="muted small">New here? <Link href="/signup">Create an account</Link></p>
++    </AuthLayout>
++  );
++}
+diff --git a/src/app/page.tsx b/src/app/page.tsx
+index 79f0d98..8b1ce4d 100644
+--- a/src/app/page.tsx
++++ b/src/app/page.tsx
+@@ -1,205 +1,158 @@
+ import Link from "next/link";
++import { redirect } from "next/navigation";
++import { getCurrentUser } from "@/lib/auth/current-user";
+ import { prisma } from "@/lib/db";
+-import { buildDashboard, type CaseChange, type RunSummary } from "@/lib/dashboard";
++import { listUploadsForUser } from "@/lib/jobs/prisma-store";
++import { SiteHeader } from "@/components/site-header";
++import { AutoRefresh } from "@/components/auto-refresh";
+ import { PassRateChart } from "@/components/pass-rate-chart";
+ 
+ export const dynamic = "force-dynamic";
+ 
+-type Search = Promise<{ suite?: string; a?: string; b?: string }>;
+-
+ const pct = (x: number) => `${Math.round(x * 100)}%`;
+ const stamp = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
+-const signed = (points: number) => (points > 0 ? `+${points}` : points < 0 ? `−${Math.abs(points)}` : "0");
+-
+-function EmptyState() {
+-  return (
+-    <main className="app">
+-      <div className="main">
+-        <div className="empty">
+-          <div className="brand"><span className="brand-mark" />prompt-eval</div>
+-          <h1>No runs yet.</h1>
+-          <p>
+-            Run a suite from the terminal with <code>npm run eval -- run evals/suites/summarize.yaml --save-baseline</code>.
+-            Results appear here as soon as the first run is stored.
+-          </p>
+-        </div>
+-      </div>
+-    </main>
+-  );
+-}
+-
+-function Changes({ title, items, tone }: { title: string; items: CaseChange[]; tone: "regress" | "improve" }) {
+-  return (
+-    <div className="column">
+-      <h3>
+-        {title} <span className="count">{items.length}</span>
+-      </h3>
+-      {items.length === 0 && <p className="empty-col">None in this comparison.</p>}
+-      {items.map((c) => (
+-        <article key={c.caseId} className={`case ${tone}`}>
+-          <p className="id">{c.caseId}</p>
+-          <p className="reason">{c.reason}</p>
+-          <div className="io">
+-            <div className="io-row">
+-              <span className="k">Before</span>
+-              <p>{c.before}</p>
+-            </div>
+-            <div className="io-row">
+-              <span className="k">After</span>
+-              <p>{c.after}</p>
+-            </div>
+-          </div>
+-        </article>
+-      ))}
+-    </div>
+-  );
+-}
+-
+-export default async function Dashboard({ searchParams }: { searchParams: Search }) {
+-  const sp = await searchParams;
+-  const runs = await prisma.run.findMany({ orderBy: { createdAt: "asc" } });
+-  if (runs.length === 0) return <EmptyState />;
+-
+-  const suites = [...new Set(runs.map((r) => r.suite))];
+-  const suite = sp.suite && suites.includes(sp.suite) ? sp.suite : suites[0];
+-  const history = runs.filter((r) => r.suite === suite);
+-  const latest = history[history.length - 1];
+-  const baseline = [...history].reverse().find((r) => r.isBaseline) ?? history[0];
+-  const a = history.find((r) => String(r.id) === sp.a) ?? baseline;
+-  const b = history.find((r) => String(r.id) === sp.b) ?? latest;
+ 
+-  const [rowsA, rowsB] = await Promise.all([
+-    prisma.caseRow.findMany({ where: { runId: a.id } }),
+-    prisma.caseRow.findMany({ where: { runId: b.id } }),
++const STATUS_LABEL: Record<string, string> = {
++  queued: "Queued",
++  running: "Running",
++  done: "Done",
++  failed: "Failed",
++};
++
++export default async function Home({ searchParams }: { searchParams: Promise<{ submitted?: string }> }) {
++  const user = await getCurrentUser();
++  if (!user) redirect("/login");
++  const { submitted } = await searchParams;
++
++  const [uploads, latest] = await Promise.all([
++    listUploadsForUser(user.id),
++    prisma.run.findFirst({ where: { userId: user.id }, orderBy: { createdAt: "desc" } }),
+   ]);
+ 
+-  const view = buildDashboard(a as RunSummary, b as RunSummary, rowsA, rowsB);
+-  const hasBaseline = history.some((r) => r.isBaseline);
++  const latestCases = latest
++    ? await prisma.caseRow.findMany({ where: { runId: latest.id }, orderBy: { caseId: "asc" } })
++    : [];
++  const sameSuiteRuns = latest
++    ? await prisma.run.findMany({
++        where: { userId: user.id, suite: latest.suite },
++        orderBy: { createdAt: "asc" },
++        take: 30,
++      })
++    : [];
++  const pending = uploads.some((u) => u.status === "queued" || u.status === "running");
++  const passed = latestCases.filter((c) => c.passed).length;
+ 
+   return (
+-    <div className="app">
+-      <aside className="rail">
+-        <div className="brand"><span className="brand-mark" />prompt-eval</div>
+-
+-        <h2>Suites</h2>
+-        <nav>
+-          {suites.map((s) => (
+-            <Link key={s} href={`/?suite=${encodeURIComponent(s)}`} className="suite-link" aria-current={s === suite}>
+-              {s}
+-            </Link>
+-          ))}
+-        </nav>
+-
+-        <h2>Runs</h2>
+-        <ol className="run-list">
+-          {[...history].reverse().map((r) => (
+-            <li key={r.id}>
+-              <Link
+-                href={`/?suite=${encodeURIComponent(suite)}&a=${a.id}&b=${r.id}`}
+-                className="run-link"
+-                aria-current={r.id === b.id}
+-              >
+-                <div className="run-top">
+-                  <span className="num">
+-                    #{r.id}
+-                    {r.isBaseline && <span className="tag">baseline</span>}
+-                  </span>
+-                  <span className="num">{pct(r.passRate)}</span>
+-                </div>
+-                <div className="run-meta">
+-                  <span className="mono">{stamp(r.createdAt)}</span>
+-                </div>
+-                <span className="mini" aria-hidden="true">
+-                  <i style={{ width: `${r.passRate * 100}%` }} />
+-                </span>
+-              </Link>
+-            </li>
+-          ))}
+-        </ol>
+-      </aside>
+-
+-      <main className="main">
+-        <header className="topline">
+-          <div>
+-            <h1>{suite}</h1>
+-            <p className="sub">
+-              {b.model} · prompt {b.promptHash} · {b.gitSha ?? "no git sha"}
+-            </p>
+-          </div>
+-          <span className={`pill ${view.status.tone}`}>{view.status.label}</span>
+-        </header>
+-
+-        <section className="kpis" aria-label="Summary">
+-          <div className="kpi pass">
+-            <div className="label">Pass rate</div>
+-            <div className="value">{pct(b.passRate)}</div>
+-            <div className="note">{view.passedNow} of {view.total} cases · run #{b.id}</div>
+-          </div>
+-          <div className={`kpi ${view.deltaPoints < 0 ? "regress" : view.deltaPoints > 0 ? "improve" : ""}`}>
+-            <div className="label">Change</div>
+-            <div className="value">
+-              {view.sameRun ? "—" : `${signed(view.deltaPoints)}`}
+-            </div>
+-            <div className="note">{view.sameRun ? "pick a second run to compare" : `points vs run #${a.id}`}</div>
+-          </div>
+-          <div className={`kpi ${view.regressions.length ? "regress" : ""}`}>
+-            <div className="label">Regressed</div>
+-            <div className="value">{view.regressions.length}</div>
+-            <div className="note">passed before, fails now</div>
+-          </div>
+-          <div className={`kpi ${view.improvements.length ? "improve" : ""}`}>
+-            <div className="label">Improved</div>
+-            <div className="value">{view.improvements.length}</div>
+-            <div className="note">failed before, passes now</div>
+-          </div>
+-        </section>
++    <>
++      <SiteHeader name={user.name} email={user.email} />
++      {pending && <AutoRefresh seconds={5} />}
++      <main className="page">
++        {submitted && (
++          <p className="banner" role="status">
++            Upload #{submitted} is in the queue. It starts automatically, and this page updates when it finishes.
++          </p>
++        )}
+ 
+         <section className="panel">
+           <div className="panel-head">
+-            <h2>Pass rate over time</h2>
+-            <p>{history.length} runs{hasBaseline ? " · dashed line is the baseline" : " · no baseline set"}</p>
+-          </div>
+-          <div className="chart-wrap">
+-            <PassRateChart
+-              points={history.map((r) => ({ id: r.id, value: r.passRate, label: stamp(r.createdAt) }))}
+-              selectedId={b.id}
+-              compareId={a.id}
+-              baseline={hasBaseline ? baseline.passRate : null}
+-            />
++            <h2>Latest result</h2>
++            {latest && <span className="muted small">{latest.suite} · {stamp(latest.createdAt)}</span>}
+           </div>
++
++          {!latest ? (
++            <div className="empty-state">
++              <p>No results yet.</p>
++              <Link href="/upload" className="btn btn-primary">Upload your first suite</Link>
++            </div>
++          ) : (
++            <>
++              <div className="kpis">
++                <div className="kpi pass">
++                  <div className="label">Pass rate</div>
++                  <div className="value">{pct(latest.passRate)}</div>
++                  <div className="note">{passed} of {latestCases.length} cases</div>
++                </div>
++                <div className="kpi">
++                  <div className="label">Model</div>
++                  <div className="value value-small">{latest.model}</div>
++                  <div className="note">judged by the server&apos;s judge model</div>
++                </div>
++              </div>
++
++              {sameSuiteRuns.length > 1 && (
++                <div className="chart-wrap">
++                  <PassRateChart
++                    points={sameSuiteRuns.map((r) => ({ id: r.id, value: r.passRate, label: stamp(r.createdAt) }))}
++                    selectedId={latest.id}
++                    compareId={latest.id}
++                    baseline={null}
++                  />
++                </div>
++              )}
++
++              <table className="table">
++                <thead>
++                  <tr>
++                    <th>Case</th>
++                    <th>Result</th>
++                    <th>Output</th>
++                  </tr>
++                </thead>
++                <tbody>
++                  {latestCases.map((c) => (
++                    <tr key={c.id}>
++                      <td className="mono">{c.caseId}</td>
++                      <td><span className={`chip ${c.passed ? "chip-pass" : "chip-fail"}`}>{c.passed ? "Pass" : "Fail"}</span></td>
++                      <td className="output-cell">{c.output.length > 160 ? `${c.output.slice(0, 160)}…` : c.output}</td>
++                    </tr>
++                  ))}
++                </tbody>
++              </table>
++              <p><Link href={`/runs/${latest.id}`}>Open the full result →</Link></p>
++            </>
++          )}
+         </section>
+ 
+         <section className="panel">
+           <div className="panel-head">
+-            <h2>What changed</h2>
+-            <form method="get" className="compare">
+-              <input type="hidden" name="suite" value={suite} />
+-              <label>
+-                Before
+-                <select name="a" defaultValue={String(a.id)}>
+-                  {history.map((r) => (
+-                    <option key={r.id} value={r.id}>#{r.id} · {stamp(r.createdAt)}</option>
+-                  ))}
+-                </select>
+-              </label>
+-              <label>
+-                After
+-                <select name="b" defaultValue={String(b.id)}>
+-                  {history.map((r) => (
+-                    <option key={r.id} value={r.id}>#{r.id} · {stamp(r.createdAt)}</option>
+-                  ))}
+-                </select>
+-              </label>
+-              <button type="submit">Compare</button>
+-            </form>
++            <h2>Your uploads</h2>
++            <Link href="/upload" className="btn">New upload</Link>
+           </div>
+ 
+-          <div className="changes">
+-            <Changes title="Regressed" items={view.regressions} tone="regress" />
+-            <Changes title="Improved" items={view.improvements} tone="improve" />
+-          </div>
++          {uploads.length === 0 ? (
++            <p className="muted">Nothing uploaded yet.</p>
++          ) : (
++            <table className="table">
++              <thead>
++                <tr>
++                  <th>File</th>
++                  <th>Suite</th>
++                  <th>Submitted</th>
++                  <th>Status</th>
++                  <th>Result</th>
++                </tr>
++              </thead>
++              <tbody>
++                {uploads.map((u) => (
++                  <tr key={u.id}>
++                    <td className="mono">{u.filename}</td>
++                    <td>{u.suiteName}</td>
++                    <td className="muted small">{stamp(u.createdAt)}</td>
++                    <td>
++                      <span className={`chip chip-${u.status}`}>{STATUS_LABEL[u.status] ?? u.status}</span>
++                    </td>
++                    <td>
++                      {u.status === "done" && u.runId && <Link href={`/runs/${u.runId}`}>View</Link>}
++                      {u.status === "failed" && <span className="error-text">{u.error}</span>}
++                      {(u.status === "queued" || u.status === "running") && <span className="muted small">Working…</span>}
++                    </td>
++                  </tr>
++                ))}
++              </tbody>
++            </table>
++          )}
+         </section>
+       </main>
+-    </div>
++    </>
+   );
+ }
+diff --git a/src/app/runs/[id]/page.tsx b/src/app/runs/[id]/page.tsx
+new file mode 100644
+index 0000000..f74cc8c
+--- /dev/null
++++ b/src/app/runs/[id]/page.tsx
+@@ -0,0 +1,116 @@
++import Link from "next/link";
++import { notFound, redirect } from "next/navigation";
++import { getCurrentUser } from "@/lib/auth/current-user";
++import { buildDashboard, type RunSummary } from "@/lib/dashboard";
++import { prisma } from "@/lib/db";
++import { SiteHeader } from "@/components/site-header";
++
++export const dynamic = "force-dynamic";
++
++const pct = (x: number) => `${Math.round(x * 100)}%`;
++const stamp = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
++
++interface Score {
++  scorer: string;
++  passed: boolean;
++  score?: number;
++  detail: string;
++}
++
++export default async function RunPage({ params }: { params: Promise<{ id: string }> }) {
++  const user = await getCurrentUser();
++  if (!user) redirect("/login");
++
++  const { id } = await params;
++  const runId = Number(id);
++  if (!Number.isInteger(runId)) notFound();
++
++  // Only the owner can see a run.
++  const run = await prisma.run.findFirst({ where: { id: runId, userId: user.id } });
++  if (!run) notFound();
++
++  const rows = await prisma.caseRow.findMany({ where: { runId }, orderBy: { caseId: "asc" } });
++  const previous = await prisma.run.findFirst({
++    where: { userId: user.id, suite: run.suite, id: { lt: run.id } },
++    orderBy: { id: "desc" },
++  });
++  const previousRows = previous ? await prisma.caseRow.findMany({ where: { runId: previous.id } }) : [];
++  const change = previous ? buildDashboard(previous as RunSummary, run as RunSummary, previousRows, rows) : null;
++  const passed = rows.filter((r) => r.passed).length;
++
++  return (
++    <>
++      <SiteHeader name={user.name} email={user.email} />
++      <main className="page">
++        <p><Link href="/">← Back to your results</Link></p>
++        <header className="topline">
++          <div>
++            <h1>{run.suite}</h1>
++            <p className="sub">run #{run.id} · {stamp(run.createdAt)} · {run.model}</p>
++          </div>
++          {change && <span className={`pill ${change.status.tone}`}>{change.status.label}</span>}
++        </header>
++
++        <div className="kpis">
++          <div className="kpi pass">
++            <div className="label">Pass rate</div>
++            <div className="value">{pct(run.passRate)}</div>
++            <div className="note">{passed} of {rows.length} cases</div>
++          </div>
++          {change && (
++            <>
++              <div className={`kpi ${change.regressions.length ? "regress" : ""}`}>
++                <div className="label">Regressed</div>
++                <div className="value">{change.regressions.length}</div>
++                <div className="note">compared with run #{previous?.id}</div>
++              </div>
++              <div className={`kpi ${change.improvements.length ? "improve" : ""}`}>
++                <div className="label">Improved</div>
++                <div className="value">{change.improvements.length}</div>
++                <div className="note">compared with run #{previous?.id}</div>
++              </div>
++            </>
++          )}
++        </div>
++
++        {change && (change.regressions.length > 0 || change.improvements.length > 0) && (
++          <section className="panel">
++            <h2>Changes since run #{previous?.id}</h2>
++            <ul className="change-list">
++              {change.regressions.map((c) => (
++                <li key={`r-${c.caseId}`}><span className="chip chip-fail">Regressed</span> <span className="mono">{c.caseId}</span> <span className="muted small">{c.reason}</span></li>
++              ))}
++              {change.improvements.map((c) => (
++                <li key={`i-${c.caseId}`}><span className="chip chip-pass">Improved</span> <span className="mono">{c.caseId}</span></li>
++              ))}
++            </ul>
++          </section>
++        )}
++
++        <section className="panel">
++          <h2>Cases</h2>
++          {rows.map((r) => {
++            const scores = JSON.parse(r.scores) as Score[];
++            return (
++              <article key={r.id} className={`case ${r.passed ? "improve" : "regress"}`}>
++                <div className="case-head">
++                  <span className="mono">{r.caseId}</span>
++                  <span className={`chip ${r.passed ? "chip-pass" : "chip-fail"}`}>{r.passed ? "Pass" : "Fail"}</span>
++                </div>
++                <pre className="output-pre">{r.output}</pre>
++                <ul className="score-list">
++                  {scores.map((s, i) => (
++                    <li key={i} className={s.passed ? "" : "error-text"}>
++                      <strong>{s.scorer}</strong>: {s.passed ? "passed" : "failed"}
++                      {s.detail ? <span className="muted small"> · {s.detail}</span> : null}
++                    </li>
++                  ))}
++                </ul>
++              </article>
++            );
++          })}
++        </section>
++      </main>
++    </>
++  );
++}
+diff --git a/src/app/signup/page.tsx b/src/app/signup/page.tsx
+new file mode 100644
+index 0000000..41b66f0
+--- /dev/null
++++ b/src/app/signup/page.tsx
+@@ -0,0 +1,42 @@
++import Link from "next/link";
++import { redirect } from "next/navigation";
++import { getCurrentUser } from "@/lib/auth/current-user";
++import { signupAction } from "@/app/actions/auth";
++import { AuthLayout } from "@/components/auth-layout";
++
++export const dynamic = "force-dynamic";
++
++export default async function SignupPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
++  if (await getCurrentUser()) redirect("/");
++  const { error } = await searchParams;
++  const inviteRequired = Boolean(process.env.SIGNUP_INVITE_CODE?.trim());
++
++  return (
++    <AuthLayout title="Create an account" subtitle="Upload a YAML suite, run it, and keep your results.">
++      {error && <p className="alert" role="alert">{error}</p>}
++      <form action={signupAction} className="stack">
++        <label className="field">
++          Name
++          <input name="name" autoComplete="name" required maxLength={80} />
++        </label>
++        <label className="field">
++          Email
++          <input name="email" type="email" autoComplete="email" required />
++        </label>
++        <label className="field">
++          Password
++          <input name="password" type="password" autoComplete="new-password" minLength={8} required />
++          <span className="hint">At least 8 characters.</span>
++        </label>
++        {inviteRequired && (
++          <label className="field">
++            Invite code
++            <input name="invite" autoComplete="off" required />
++          </label>
++        )}
++        <button type="submit" className="btn btn-primary btn-block">Create account</button>
++      </form>
++      <p className="muted small">Already have an account? <Link href="/login">Sign in</Link></p>
++    </AuthLayout>
++  );
++}
+diff --git a/src/app/upload/actions.ts b/src/app/upload/actions.ts
+new file mode 100644
+index 0000000..542caed
+--- /dev/null
++++ b/src/app/upload/actions.ts
+@@ -0,0 +1,41 @@
++"use server";
++
++import { redirect } from "next/navigation";
++import { getCurrentUser } from "@/lib/auth/current-user";
++import { loadConfig } from "@/lib/eval/config";
++import { preflight } from "@/lib/eval/preflight";
++import { SuiteValidationError } from "@/lib/eval/suite-yaml";
++import { submitUpload } from "@/lib/jobs";
++import { QuotaExceededError } from "@/lib/jobs/core";
++
++const toUpload = (message: string) => `/upload?error=${encodeURIComponent(message)}`;
++
++export async function uploadAction(formData: FormData) {
++  const user = await getCurrentUser();
++  if (!user) redirect("/login");
++
++  const file = formData.get("suite");
++  if (!(file instanceof File) || file.size === 0) redirect(toUpload("Choose a YAML file to upload."));
++  if (!/\.ya?ml$/i.test(file.name)) redirect(toUpload("The file must end in .yaml or .yml."));
++
++  // Check that the server can reach the models before accepting work.
++  const setup = preflight(loadConfig()).filter((p) => p.level === "error");
++  if (setup.length > 0) {
++    redirect(toUpload(`The server is not set up to run suites yet: ${setup.map((p) => p.message).join(" ")}`));
++  }
++
++  let uploadId: number;
++  try {
++    const upload = await submitUpload(user.id, file.name.slice(0, 200), await file.text());
++    uploadId = upload.id;
++  } catch (err) {
++    if (err instanceof SuiteValidationError) {
++      redirect(toUpload(`Fix these problems in the file: ${err.problems.join(" · ")}`));
++    }
++    if (err instanceof QuotaExceededError) redirect(toUpload(err.message));
++    console.error("[upload] failed:", err);
++    redirect(toUpload("Something went wrong while saving the file. Try again."));
++  }
++
++  redirect(`/?submitted=${uploadId}`);
++}
+diff --git a/src/app/upload/page.tsx b/src/app/upload/page.tsx
+new file mode 100644
+index 0000000..65c0f0f
+--- /dev/null
++++ b/src/app/upload/page.tsx
+@@ -0,0 +1,54 @@
++import { redirect } from "next/navigation";
++import { getCurrentUser } from "@/lib/auth/current-user";
++import { uploadAction } from "./actions";
++import { SiteHeader } from "@/components/site-header";
++
++export const dynamic = "force-dynamic";
++
++const TEMPLATE = `name: refund-policy
++prompt_text: |
++  Summarize the document below in at most 50 words.
++  Use only facts stated in the document.
++
++  Document:
++  {{document}}
++
++cases:
++  - id: refund-window
++    vars:
++      document: "Returns are accepted within 30 days of purchase."
++    expect:
++      - {type: contains_all, values: ["30 days"]}
++      - {type: forbidden, values: ["60 days"]}
++      - {type: max_words, limit: 50}
++      - {type: judge, rubric: "States only facts from the document.", min_score: 4}`;
++
++export default async function UploadPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
++  const user = await getCurrentUser();
++  if (!user) redirect("/login");
++  const { error } = await searchParams;
++
++  return (
++    <>
++      <SiteHeader name={user.name} email={user.email} />
++      <main className="page-narrow">
++        <h1>Upload a test suite</h1>
++        <p className="muted">
++          Choose a YAML file. It runs automatically on the server, and the results appear on your home page.
++          Write the prompt inside the file under <code>prompt_text</code>, using <code>{"{{name}}"}</code> placeholders
++          that match each case&apos;s <code>vars</code>.
++        </p>
++
++        {error && <p className="alert" role="alert">{error}</p>}
++
++        <form action={uploadAction} encType="multipart/form-data" className="upload-form">
++          <input type="file" name="suite" accept=".yaml,.yml,text/yaml" required />
++          <button type="submit" className="btn btn-primary">Upload and run</button>
++        </form>
++
++        <h2>Example file</h2>
++        <pre className="code-block">{TEMPLATE}</pre>
++      </main>
++    </>
++  );
++}
+diff --git a/src/cli/index.ts b/src/cli/index.ts
+index 2f430a9..277f2f9 100644
+--- a/src/cli/index.ts
++++ b/src/cli/index.ts
+@@ -11,6 +11,7 @@ import { runAndStore, type RunOutcome } from "../lib/eval/service";
+ import { casePassed, passRate, type RunResult } from "../lib/eval/models";
+ import type { JudgeContext } from "../lib/eval/scorers/judge";
+ import { PrismaCache } from "../lib/eval/store";
++import { preflight } from "../lib/eval/preflight";
+ 
+ const VALUE_OPTIONS = new Set(["--model", "--judge-model", "--report", "--log", "--suite", "--min-score"]);
+ 
+@@ -103,8 +104,63 @@ function cmdCapture() {
+   console.log(`Wrote pending cases to ${out}. Review them, then move them into the suite.`);
+ }
+ 
++async function cmdDoctor() {
++  const cfg = loadConfig();
++  console.log("Effective configuration");
++  console.log(`  model under test : ${cfg.provider} / ${cfg.model}`);
++  console.log(`  judge            : ${cfg.judgeProvider} / ${cfg.judgeModel}\n`);
++
++  let failures = 0;
++  const problems = preflight(cfg);
++  for (const p of problems) {
++    console.log(`  [${p.level === "error" ? "fail" : "warn"}] ${p.message}`);
++    if (p.level === "error") failures++;
++  }
++  if (problems.length === 0) console.log("  [ok]   API keys present and model names match their providers");
++
++  try {
++    await prisma.run.count();
++    console.log("  [ok]   database reachable");
++  } catch (err) {
++    failures++;
++    const msg = err instanceof Error ? err.message.split("\n")[0] : String(err);
++    console.log(`  [fail] database check failed: ${msg}. Run \`npm run setup\`.`);
++  }
++
++  if (failures > 0) {
++    console.log("\nFix the failures above, then run doctor again. Live checks are skipped until then.");
++    process.exitCode = 1;
++    return;
++  }
++
++  console.log("\nLive checks (one short request per role):");
++  const roles = [
++    { role: "model", provider: cfg.provider, model: cfg.model },
++    { role: "judge", provider: cfg.judgeProvider, model: cfg.judgeModel },
++  ];
++  for (const r of roles) {
++    try {
++      const reply = await createProvider(r.provider).complete("Reply with the single word OK.", {
++        model: r.model,
++        temperature: 0,
++        maxTokens: cfg.maxTokens,
++      });
++      if (!reply.text.trim()) throw new Error("the model returned an empty reply");
++      console.log(`  [ok]   ${r.role}: ${r.provider}/${r.model} answered`);
++    } catch (err) {
++      failures++;
++      const msg = err instanceof Error ? err.message : String(err);
++      console.log(`  [fail] ${r.role}: ${r.provider}/${r.model}: ${msg}`);
++    }
++  }
++  console.log(failures === 0 ? "\nAll checks passed." : "\nSome checks failed. See the messages above.");
++  process.exitCode = failures === 0 ? 0 : 1;
++}
++
+ async function main() {
+   switch (command) {
++    case "doctor":
++      return cmdDoctor();
+     case "run":
+       return cmdRun();
+     case "gate":
+diff --git a/src/components/auth-layout.tsx b/src/components/auth-layout.tsx
+new file mode 100644
+index 0000000..3840ad0
+--- /dev/null
++++ b/src/components/auth-layout.tsx
+@@ -0,0 +1,14 @@
++import type { ReactNode } from "react";
++
++export function AuthLayout({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
++  return (
++    <main className="auth-page">
++      <div className="auth-card">
++        <p className="brand"><span className="brand-mark" />prompt-eval</p>
++        <h1>{title}</h1>
++        <p className="muted">{subtitle}</p>
++        {children}
++      </div>
++    </main>
++  );
++}
+diff --git a/src/components/auto-refresh.tsx b/src/components/auto-refresh.tsx
+new file mode 100644
+index 0000000..3b5bc16
+--- /dev/null
++++ b/src/components/auto-refresh.tsx
+@@ -0,0 +1,14 @@
++"use client";
++
++import { useEffect } from "react";
++import { useRouter } from "next/navigation";
++
++/** Re-fetches the current page every few seconds, so queued uploads update without a manual reload. */
++export function AutoRefresh({ seconds = 5 }: { seconds?: number }) {
++  const router = useRouter();
++  useEffect(() => {
++    const timer = setInterval(() => router.refresh(), seconds * 1000);
++    return () => clearInterval(timer);
++  }, [router, seconds]);
++  return null;
++}
+diff --git a/src/components/site-header.tsx b/src/components/site-header.tsx
+new file mode 100644
+index 0000000..f71a761
+--- /dev/null
++++ b/src/components/site-header.tsx
+@@ -0,0 +1,20 @@
++import Link from "next/link";
++import { logoutAction } from "@/app/actions/auth";
++
++export function SiteHeader({ name, email }: { name: string; email: string }) {
++  return (
++    <header className="site-header">
++      <Link href="/" className="brand">
++        <span className="brand-mark" />
++        prompt-eval
++      </Link>
++      <nav className="site-nav">
++        <Link href="/upload" className="btn btn-primary">Upload a suite</Link>
++        <span className="who" title={email}>{name}</span>
++        <form action={logoutAction}>
++          <button type="submit" className="btn">Sign out</button>
++        </form>
++      </nav>
++    </header>
++  );
++}
+diff --git a/src/instrumentation-node.ts b/src/instrumentation-node.ts
+new file mode 100644
+index 0000000..d1664c1
+--- /dev/null
++++ b/src/instrumentation-node.ts
+@@ -0,0 +1,13 @@
++import { recoverUploads } from "./lib/jobs";
++
++/** Node.js only: resumes uploads that were waiting when the server last stopped. */
++export async function registerNode() {
++  try {
++    const result = await recoverUploads();
++    if (result.requeued || result.interrupted) {
++      console.log(`[uploads] resumed ${result.requeued}, marked ${result.interrupted} interrupted`);
++    }
++  } catch (err) {
++    console.error("[uploads] could not check unfinished uploads on startup:", err);
++  }
++}
+diff --git a/src/instrumentation.ts b/src/instrumentation.ts
+new file mode 100644
+index 0000000..1fef06f
+--- /dev/null
++++ b/src/instrumentation.ts
+@@ -0,0 +1,7 @@
++/** Runs once when the server starts. Node-only work lives in instrumentation-node.ts. */
++export async function register() {
++  if (process.env.NEXT_RUNTIME === "nodejs") {
++    const { registerNode } = await import("./instrumentation-node");
++    await registerNode();
++  }
++}
+diff --git a/src/lib/auth/current-user.ts b/src/lib/auth/current-user.ts
+new file mode 100644
+index 0000000..373eb56
+--- /dev/null
++++ b/src/lib/auth/current-user.ts
+@@ -0,0 +1,43 @@
++import { cookies } from "next/headers";
++import { prisma } from "@/lib/db";
++import { SESSION_COOKIE, isStrongSecret, signSession, verifySession, SESSION_TTL_SECONDS } from "./session";
++
++export function authSecret(): string {
++  const secret = process.env.AUTH_SECRET;
++  if (!isStrongSecret(secret)) {
++    throw new Error("AUTH_SECRET must be set in .env to at least 32 random characters.");
++  }
++  return secret;
++}
++
++export interface CurrentUser {
++  id: number;
++  email: string;
++  name: string;
++}
++
++/** The signed-in user, or null. Checks the cookie signature and then loads the user from the database. */
++export async function getCurrentUser(): Promise<CurrentUser | null> {
++  const token = (await cookies()).get(SESSION_COOKIE)?.value;
++  const session = await verifySession(token, process.env.AUTH_SECRET ?? "");
++  if (!session) return null;
++  return prisma.user.findUnique({
++    where: { id: session.userId },
++    select: { id: true, email: true, name: true },
++  });
++}
++
++export async function startSession(userId: number): Promise<void> {
++  const token = await signSession(userId, authSecret());
++  (await cookies()).set(SESSION_COOKIE, token, {
++    httpOnly: true,
++    sameSite: "lax",
++    secure: process.env.NODE_ENV === "production",
++    path: "/",
++    maxAge: SESSION_TTL_SECONDS,
++  });
++}
++
++export async function endSession(): Promise<void> {
++  (await cookies()).delete(SESSION_COOKIE);
++}
+diff --git a/src/lib/auth/password.ts b/src/lib/auth/password.ts
+new file mode 100644
+index 0000000..702b03f
+--- /dev/null
++++ b/src/lib/auth/password.ts
+@@ -0,0 +1,22 @@
++import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
++import { promisify } from "node:util";
++
++const scrypt = promisify(scryptCallback) as (password: string, salt: Buffer, keylen: number) => Promise<Buffer>;
++
++const KEY_LENGTH = 64;
++
++/** Returns "scrypt$<salt>$<hash>". A fresh random salt is used for every password. */
++export async function hashPassword(password: string): Promise<string> {
++  const salt = randomBytes(16);
++  const key = await scrypt(password, salt, KEY_LENGTH);
++  return `scrypt$${salt.toString("base64")}$${key.toString("base64")}`;
++}
++
++export async function verifyPassword(password: string, stored: string): Promise<boolean> {
++  const [scheme, saltB64, keyB64] = stored.split("$");
++  if (scheme !== "scrypt" || !saltB64 || !keyB64) return false;
++
++  const expected = Buffer.from(keyB64, "base64");
++  const actual = await scrypt(password, Buffer.from(saltB64, "base64"), expected.length);
++  return expected.length === actual.length && timingSafeEqual(expected, actual);
++}
+diff --git a/src/lib/auth/paths.ts b/src/lib/auth/paths.ts
+new file mode 100644
+index 0000000..f7772a5
+--- /dev/null
++++ b/src/lib/auth/paths.ts
+@@ -0,0 +1,6 @@
++/** Pages and API routes that do not require a signed-in user. */
++const PUBLIC_PATHS = new Set(["/login", "/signup", "/api/health"]);
++
++export function isPublicPath(pathname: string): boolean {
++  return PUBLIC_PATHS.has(pathname);
++}
+diff --git a/src/lib/auth/session.ts b/src/lib/auth/session.ts
+new file mode 100644
+index 0000000..1cdbc93
+--- /dev/null
++++ b/src/lib/auth/session.ts
+@@ -0,0 +1,74 @@
++/**
++ * Signed session cookies. A token is "<payload>.<signature>", where the payload is base64url JSON
++ * {uid, exp} and the signature is HMAC-SHA256 with AUTH_SECRET. Uses only Web Crypto, so the same
++ * code runs in Next.js middleware (Edge runtime) and in server code.
++ */
++export const SESSION_COOKIE = "pe_session";
++export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
++
++const encoder = new TextEncoder();
++const decoder = new TextDecoder();
++
++function toBase64Url(bytes: Uint8Array): string {
++  let binary = "";
++  for (const b of bytes) binary += String.fromCharCode(b);
++  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
++}
++
++function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
++  const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
++  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
++  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
++  return bytes;
++}
++
++function hmacKey(secret: string): Promise<CryptoKey> {
++  return crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
++    "sign",
++    "verify",
++  ]);
++}
++
++export function isStrongSecret(secret: string | undefined): secret is string {
++  return typeof secret === "string" && secret.length >= 32;
++}
++
++export async function signSession(
++  userId: number,
++  secret: string,
++  now: number = Date.now(),
++  ttlSeconds: number = SESSION_TTL_SECONDS,
++): Promise<string> {
++  const payload = toBase64Url(encoder.encode(JSON.stringify({ uid: userId, exp: Math.floor(now / 1000) + ttlSeconds })));
++  const signature = await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(payload));
++  return `${payload}.${toBase64Url(new Uint8Array(signature))}`;
++}
++
++/** Returns the user id if the token is genuine and not expired, otherwise null. */
++export async function verifySession(
++  token: string | undefined,
++  secret: string,
++  now: number = Date.now(),
++): Promise<{ userId: number } | null> {
++  if (!token || !isStrongSecret(secret)) return null;
++
++  const [payload, signature] = token.split(".");
++  if (!payload || !signature) return null;
++
++  try {
++    const valid = await crypto.subtle.verify(
++      "HMAC",
++      await hmacKey(secret),
++      fromBase64Url(signature),
++      encoder.encode(payload),
++    );
++    if (!valid) return null;
++
++    const data = JSON.parse(decoder.decode(fromBase64Url(payload)));
++    if (typeof data.uid !== "number" || typeof data.exp !== "number") return null;
++    if (data.exp * 1000 <= now) return null;
++    return { userId: data.uid };
++  } catch {
++    return null;
++  }
++}
+diff --git a/src/lib/auth/validation.ts b/src/lib/auth/validation.ts
+new file mode 100644
+index 0000000..38a388e
+--- /dev/null
++++ b/src/lib/auth/validation.ts
+@@ -0,0 +1,27 @@
++export type Validated<T> = { ok: true; value: T } | { ok: false; error: string };
++
++export interface SignupInput {
++  email: string;
++  password: string;
++  name: string;
++}
++
++const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
++
++export function validateSignup(input: SignupInput): Validated<SignupInput> {
++  const email = input.email.trim().toLowerCase();
++  const name = input.name.trim();
++  const password = input.password;
++
++  if (!EMAIL.test(email) || email.length > 200) return { ok: false, error: "Enter a valid email address." };
++  if (name.length < 1 || name.length > 80) return { ok: false, error: "Enter your name (up to 80 characters)." };
++  if (password.length < 8) return { ok: false, error: "Password must be at least 8 characters." };
++  if (password.length > 128) return { ok: false, error: "Password must be at most 128 characters." };
++  return { ok: true, value: { email, name, password } };
++}
++
++export function validateLogin(input: { email: string; password: string }): Validated<{ email: string; password: string }> {
++  const email = input.email.trim().toLowerCase();
++  if (!email || !input.password) return { ok: false, error: "Enter your email and password." };
++  return { ok: true, value: { email, password: input.password } };
++}
+diff --git a/src/lib/eval/config.ts b/src/lib/eval/config.ts
+index bdee628..e82cfa4 100644
+--- a/src/lib/eval/config.ts
++++ b/src/lib/eval/config.ts
+@@ -1,8 +1,20 @@
+-
+ import { existsSync, readFileSync } from "node:fs";
+ import YAML from "yaml";
+ 
+ export type ProviderName = "anthropic" | "gemini";
++const PROVIDERS: readonly ProviderName[] = ["anthropic", "gemini"];
++
++/** Default model per provider, used when no model is configured. */
++export const DEFAULT_MODEL: Record<ProviderName, string> = {
++  anthropic: "claude-haiku-5-5",
++  gemini: "gemini-3.5-flash",
++};
++
++/** Default judge model per provider. The judge should be at least as strong as the model under test. */
++export const DEFAULT_JUDGE_MODEL: Record<ProviderName, string> = {
++  anthropic: "claude-sonnet-5-5",
++  gemini: "gemini-3.5-flash",
++};
+ 
+ export interface Thresholds {
+   passRate: number;
+@@ -11,8 +23,8 @@ export interface Thresholds {
+ 
+ export interface EvalConfig {
+   provider: ProviderName;
+-  judgeProvider: ProviderName;
+   model: string;
++  judgeProvider: ProviderName;
+   judgeModel: string;
+   temperature: number;
+   judgeTemperature: number;
+@@ -24,50 +36,87 @@ export interface EvalConfig {
+   thresholds: Thresholds;
+ }
+ 
+-export function loadConfig(path = "config/default.yaml"): EvalConfig {
+-  const raw = existsSync(path)
+-    ? YAML.parse(readFileSync(path, "utf8")) ?? {}
+-    : {};
++function readNumber(name: string, fallback: number, env: NodeJS.ProcessEnv): number {
++  const raw = env[name];
++  if (raw === undefined || raw.trim() === "") return fallback;
++  const value = Number(raw);
++  if (!Number.isFinite(value)) throw new Error(`${name} must be a number, got "${raw}"`);
++  return value;
++}
+ 
+-  
+-const cfg: EvalConfig = {
+-  provider: "anthropic",
+-  judgeProvider: "anthropic",
+-  model: "claude-haiku-5-5",
+-  judgeModel: "claude-sonnet-5-5",
+-  temperature: 0,
+-  judgeTemperature: 0.5,
+-  judgeRuns: 3,
+-  maxTokens: 1024,
+-  maxConcurrency: 8,
+-  useCache: true,
+-  baselineDir: "baselines",
+-  ...raw,
+-  thresholds: {
+-    passRate: 0.9,
+-    alpha: 0.05,
+-    ...(raw.thresholds ?? {}),
+-  },
+-};
++function readBoolean(name: string, fallback: boolean, env: NodeJS.ProcessEnv): boolean {
++  const raw = env[name]?.trim().toLowerCase();
++  if (raw === undefined || raw === "") return fallback;
++  if (["true", "1", "yes", "on"].includes(raw)) return true;
++  if (["false", "0", "no", "off"].includes(raw)) return false;
++  throw new Error(`${name} must be true or false, got "${env[name]}"`);
++}
+ 
++function readString(name: string, fallback: string, env: NodeJS.ProcessEnv): string {
++  const raw = env[name]?.trim();
++  return raw ? raw : fallback;
++}
+ 
+-  cfg.provider = (
+-    process.env.EVAL_PROVIDER ?? cfg.provider
+-  ) as ProviderName;
++function readProvider(name: string, fallback: ProviderName, env: NodeJS.ProcessEnv): ProviderName {
++  const raw = env[name]?.trim().toLowerCase();
++  if (raw === undefined || raw === "") return fallback;
++  if ((PROVIDERS as readonly string[]).includes(raw)) return raw as ProviderName;
++  throw new Error(`${name} must be one of ${PROVIDERS.join(", ")}, got "${env[name]}"`);
++}
+ 
+-  cfg.judgeProvider = (
+-    process.env.EVAL_JUDGE_PROVIDER ??
+-    raw.judgeProvider ??
+-    cfg.provider
+-  ) as ProviderName;
++/**
++ * Precedence: environment variable > config/default.yaml > built-in default.
++ *
++ * The judge provider follows the model's provider unless EVAL_JUDGE_PROVIDER is set,
++ * and each provider has its own default model name, so setting only EVAL_PROVIDER works.
++ * JUDGE_MODEL is accepted as an alias for EVAL_JUDGE_MODEL.
++ */
++export function loadConfig(
++  path = "config/default.yaml",
++  env: NodeJS.ProcessEnv = process.env,
++): EvalConfig {
++  const raw = existsSync(path) ? (YAML.parse(readFileSync(path, "utf8")) ?? {}) : {};
++  const fileThresholds = { passRate: 0.9, alpha: 0.05, ...(raw.thresholds ?? {}) };
+ 
+-  cfg.model = process.env.EVAL_MODEL ?? cfg.model;
++  const provider = readProvider("EVAL_PROVIDER", raw.provider ?? "anthropic", env);
++  const judgeProvider = readProvider("EVAL_JUDGE_PROVIDER", raw.judgeProvider ?? provider, env);
+ 
+-  cfg.judgeModel =
+-    process.env.EVAL_JUDGE_MODEL ??
+-    process.env.JUDGE_MODEL ??
+-    raw.judgeModel ??
+-    cfg.model;
++  const cfg: EvalConfig = {
++    provider,
++    model: readString("EVAL_MODEL", raw.model ?? DEFAULT_MODEL[provider], env),
++    judgeProvider,
++    judgeModel: readString(
++      "EVAL_JUDGE_MODEL",
++      readString("JUDGE_MODEL", raw.judgeModel ?? DEFAULT_JUDGE_MODEL[judgeProvider], env),
++      env,
++    ),
++    temperature: readNumber("EVAL_TEMPERATURE", raw.temperature ?? 0, env),
++    judgeTemperature: readNumber("EVAL_JUDGE_TEMPERATURE", raw.judgeTemperature ?? 0.5, env),
++    judgeRuns: readNumber("EVAL_JUDGE_RUNS", raw.judgeRuns ?? 3, env),
++    maxTokens: readNumber("EVAL_MAX_TOKENS", raw.maxTokens ?? 2048, env),
++    maxConcurrency: readNumber("EVAL_MAX_CONCURRENCY", raw.maxConcurrency ?? 8, env),
++    useCache: readBoolean("EVAL_USE_CACHE", raw.useCache ?? true, env),
++    baselineDir: readString("EVAL_BASELINE_DIR", raw.baselineDir ?? "baselines", env),
++    thresholds: {
++      passRate: readNumber("EVAL_PASS_RATE_THRESHOLD", fileThresholds.passRate, env),
++      alpha: readNumber("EVAL_ALPHA", fileThresholds.alpha, env),
++    },
++  };
+ 
++  validate(cfg);
+   return cfg;
+ }
++
++function validate(cfg: EvalConfig): void {
++  const fail = (msg: string) => {
++    throw new Error(`invalid configuration: ${msg}`);
++  };
++  if (cfg.judgeRuns < 1 || !Number.isInteger(cfg.judgeRuns)) fail("EVAL_JUDGE_RUNS must be a positive integer");
++  if (cfg.maxConcurrency < 1 || !Number.isInteger(cfg.maxConcurrency)) fail("EVAL_MAX_CONCURRENCY must be a positive integer");
++  if (cfg.maxTokens < 1 || !Number.isInteger(cfg.maxTokens)) fail("EVAL_MAX_TOKENS must be a positive integer");
++  for (const [name, t] of [["EVAL_TEMPERATURE", cfg.temperature], ["EVAL_JUDGE_TEMPERATURE", cfg.judgeTemperature]] as const) {
++    if (t < 0 || t > 1) fail(`${name} must be between 0 and 1`);
++  }
++  if (cfg.thresholds.passRate < 0 || cfg.thresholds.passRate > 1) fail("EVAL_PASS_RATE_THRESHOLD must be between 0 and 1");
++  if (cfg.thresholds.alpha <= 0 || cfg.thresholds.alpha >= 1) fail("EVAL_ALPHA must be between 0 and 1");
++}
+diff --git a/src/lib/eval/preflight.ts b/src/lib/eval/preflight.ts
+new file mode 100644
+index 0000000..b925248
+--- /dev/null
++++ b/src/lib/eval/preflight.ts
+@@ -0,0 +1,46 @@
++import type { EvalConfig, ProviderName } from "./config";
++
++export interface Problem {
++  level: "error" | "warning";
++  message: string;
++}
++
++const KEY_NAMES: Record<ProviderName, string[]> = {
++  anthropic: ["ANTHROPIC_API_KEY"],
++  gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
++};
++
++/** Infers the provider a model name belongs to, or null if the name is not recognised. */
++export function providerForModel(model: string): ProviderName | null {
++  if (/^gemini[-.]/i.test(model)) return "gemini";
++  if (/^claude[-.]/i.test(model)) return "anthropic";
++  return null;
++}
++
++/** Checks configuration that would otherwise fail on the first API call. Makes no network requests. */
++export function preflight(cfg: EvalConfig, env: NodeJS.ProcessEnv = process.env): Problem[] {
++  const problems: Problem[] = [];
++  const roles = [
++    { role: "Model under test", provider: cfg.provider, model: cfg.model, vars: "EVAL_PROVIDER / EVAL_MODEL" },
++    { role: "Judge", provider: cfg.judgeProvider, model: cfg.judgeModel, vars: "EVAL_JUDGE_PROVIDER / EVAL_JUDGE_MODEL" },
++  ];
++
++  for (const r of roles) {
++    const names = KEY_NAMES[r.provider];
++    if (!names.some((n) => env[n]?.trim())) {
++      problems.push({
++        level: "error",
++        message: `${r.role} uses ${r.provider}, but ${names.join(" or ")} is empty. Add it to .env.`,
++      });
++    }
++
++    const implied = providerForModel(r.model);
++    if (implied && implied !== r.provider) {
++      problems.push({
++        level: "error",
++        message: `${r.vars}: model "${r.model}" is a ${implied} model, but the provider is ${r.provider}. Fix one of them.`,
++      });
++    }
++  }
++  return problems;
++}
+diff --git a/src/lib/eval/runner.ts b/src/lib/eval/runner.ts
+index 40145f2..7bf1867 100644
+--- a/src/lib/eval/runner.ts
++++ b/src/lib/eval/runner.ts
+@@ -37,6 +37,7 @@ export class Runner {
+       model: opts.judgeModel ?? this.cfg.judgeModel,
+       temperature: this.cfg.judgeTemperature,
+       runs: this.cfg.judgeRuns,
++      maxTokens: this.cfg.maxTokens,
+       cache: this.cache,
+     };
+ 
+diff --git a/src/lib/eval/scorers/judge.ts b/src/lib/eval/scorers/judge.ts
+index 0449ef4..c363db0 100644
+--- a/src/lib/eval/scorers/judge.ts
++++ b/src/lib/eval/scorers/judge.ts
+@@ -25,6 +25,8 @@ export interface JudgeContext {
+   model: string;
+   temperature: number;
+   runs: number;
++  /** Output budget per judge call. Thinking models draw on it too. */
++  maxTokens?: number;
+   cache?: Cache | null;
+ }
+ 
+@@ -52,7 +54,7 @@ async function oneRun(prompt: string, runIdx: number, ctx: JudgeContext): Promis
+   const comp = await ctx.provider.complete(prompt, {
+     model: ctx.model,
+     temperature: ctx.temperature,
+-    maxTokens: 300,
++    maxTokens: ctx.maxTokens ?? 1024,
+   });
+   const judgment = parseJudgment(comp.text);
+   if (ctx.cache) await ctx.cache.set(key, judgment);
+diff --git a/src/lib/eval/service.ts b/src/lib/eval/service.ts
+index c6764b3..d895baf 100644
+--- a/src/lib/eval/service.ts
++++ b/src/lib/eval/service.ts
+@@ -1,20 +1,13 @@
+-
+ import { execSync } from "node:child_process";
+ import { loadBaseline, saveBaseline } from "./baseline";
+ import { loadConfig } from "./config";
+ import { loadSuite } from "./loader";
+-import type { RunResult } from "./models";
++import type { RunResult, Suite } from "./models";
+ import { createProvider } from "./providers/factory";
+ import { Runner, type RunOptions } from "./runner";
+ import { compare, evaluateGate, type Comparison, type GateResult } from "./stats";
+ import { PrismaCache, saveRun } from "./store";
+ 
+-export interface RunRequest extends Pick<RunOptions, "model" | "judgeModel" | "onProgress"> {
+-  suitePath: string;
+-  useCache?: boolean;
+-  saveBaseline?: boolean;
+-}
+-
+ export interface RunOutcome {
+   runId: number;
+   result: RunResult;
+@@ -22,63 +15,63 @@ export interface RunOutcome {
+   gate: GateResult;
+ }
+ 
++export interface SuiteRunOptions extends Pick<RunOptions, "model" | "judgeModel" | "onProgress"> {
++  useCache?: boolean;
++  saveBaseline?: boolean;
++  /** Compare with the committed baseline of the same name. Uploads turn this off. */
++  compareToBaseline?: boolean;
++  userId?: number | null;
++}
++
++export interface RunRequest extends SuiteRunOptions {
++  suitePath: string;
++}
++
+ function gitSha(): string | null {
+   try {
+-    return execSync("git rev-parse --short HEAD", {
+-      stdio: ["ignore", "pipe", "ignore"],
+-    }).toString().trim();
++    return execSync("git rev-parse --short HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+   } catch {
+     return null;
+   }
+ }
+ 
+-export async function runAndStore(req: RunRequest): Promise<RunOutcome> {
++/** Runs an already-loaded suite, stores the result, and evaluates the gate. Used by the CLI, the API and uploads. */
++export async function runSuiteAndStore(suite: Suite, opts: SuiteRunOptions = {}): Promise<RunOutcome> {
+   const cfg = loadConfig();
+-
+-  if (req.useCache === false) {
+-    cfg.useCache = false;
+-  }
+-
+-  const suite = loadSuite(req.suitePath);
+-
+-  const provider = createProvider(cfg.provider);
+-  const judgeProvider = createProvider(cfg.judgeProvider);
++  if (opts.useCache === false) cfg.useCache = false;
+ 
+   const runner = new Runner(
+-    provider,
++    createProvider(cfg.provider),
+     cfg,
+     new PrismaCache(),
+-    judgeProvider
++    createProvider(cfg.judgeProvider),
+   );
+ 
+-  const baseline = req.saveBaseline
+-    ? null
+-    : loadBaseline(cfg.baselineDir, suite.name);
++  const useBaseline = !opts.saveBaseline && opts.compareToBaseline !== false;
++  const baseline = useBaseline ? loadBaseline(cfg.baselineDir, suite.name) : null;
+ 
+   const result = await runner.runSuite(suite, {
+-    model: req.model,
+-    judgeModel: req.judgeModel,
+-    onProgress: req.onProgress,
++    model: opts.model,
++    judgeModel: opts.judgeModel,
++    onProgress: opts.onProgress,
+   });
+ 
+   const runId = await saveRun(result, {
+     gitSha: gitSha(),
+-    isBaseline: req.saveBaseline,
++    isBaseline: opts.saveBaseline,
++    userId: opts.userId ?? null,
+   });
+ 
+-  if (req.saveBaseline) {
++  if (opts.saveBaseline) {
+     saveBaseline(cfg.baselineDir, result);
+   }
+ 
+-  const comparison = baseline
+-    ? compare(result, baseline)
+-    : null;
+-
+-  const gate = evaluateGate(
+-    result,
+-    cfg.thresholds,
+-    comparison
+-  );
+-
++  const comparison = baseline ? compare(result, baseline) : null;
++  const gate = evaluateGate(result, cfg.thresholds, comparison);
+   return { runId, result, comparison, gate };
+ }
++
++/** Loads a suite file from the repository and runs it. Used by the CLI. */
++export async function runAndStore(req: RunRequest): Promise<RunOutcome> {
++  return runSuiteAndStore(loadSuite(req.suitePath), req);
++}
+diff --git a/src/lib/eval/store.ts b/src/lib/eval/store.ts
+index e8978eb..9a44c7d 100644
+--- a/src/lib/eval/store.ts
++++ b/src/lib/eval/store.ts
+@@ -3,7 +3,10 @@ import type { Cache } from "./cache";
+ import { casePassed, passRate, type RunResult } from "./models";
+ 
+ /** Persists a run and its cases. Saving a new baseline clears the flag on the previous one. */
+-export async function saveRun(run: RunResult, opts: { gitSha?: string | null; isBaseline?: boolean } = {}): Promise<number> {
++export async function saveRun(
++  run: RunResult,
++  opts: { gitSha?: string | null; isBaseline?: boolean; userId?: number | null } = {},
++): Promise<number> {
+   const isBaseline = opts.isBaseline ?? false;
+   return prisma.$transaction(async (tx) => {
+     if (isBaseline) {
+@@ -17,6 +20,7 @@ export async function saveRun(run: RunResult, opts: { gitSha?: string | null; is
+         gitSha: opts.gitSha ?? null,
+         passRate: passRate(run),
+         isBaseline,
++        userId: opts.userId ?? null,
+         cases: {
+           create: run.cases.map((c) => ({
+             caseId: c.caseId,
+diff --git a/src/lib/eval/suite-yaml.ts b/src/lib/eval/suite-yaml.ts
+new file mode 100644
+index 0000000..454086d
+--- /dev/null
++++ b/src/lib/eval/suite-yaml.ts
+@@ -0,0 +1,165 @@
++import YAML from "yaml";
++import type { Case, Expectation, Suite } from "./models";
++import { SCORER_TYPES } from "./scorers";
++
++export interface UploadLimits {
++  maxBytes: number;
++  maxCases: number;
++}
++
++/** Raised when an uploaded suite is invalid. `problems` lists every issue found, in plain language. */
++export class SuiteValidationError extends Error {
++  constructor(public readonly problems: string[]) {
++    super(problems.join("; "));
++    this.name = "SuiteValidationError";
++  }
++}
++
++const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
++
++/**
++ * Parses and checks a suite uploaded from the website. Unlike the CLI loader, uploads must put the
++ * prompt inline (`prompt_text`). File paths are refused, so a user cannot make the server read
++ * arbitrary files.
++ */
++export function parseUploadedSuite(text: string, limits: UploadLimits): Suite {
++  if (Buffer.byteLength(text, "utf8") > limits.maxBytes) {
++    throw new SuiteValidationError([`the file is larger than ${Math.round(limits.maxBytes / 1024)} KB`]);
++  }
++
++  let raw: unknown;
++  try {
++    raw = YAML.parse(text);
++  } catch (err) {
++    const first = err instanceof Error ? err.message.split("\n")[0] : "unknown error";
++    throw new SuiteValidationError([`the file is not valid YAML (${first})`]);
++  }
++  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
++    throw new SuiteValidationError(["the file must contain a mapping with name, prompt_text and cases"]);
++  }
++  const doc = raw as Record<string, unknown>;
++  const problems: string[] = [];
++
++  if ("prompt" in doc && !("prompt_text" in doc)) {
++    problems.push("write the prompt under prompt_text. File paths are not accepted in uploads");
++  }
++
++  const promptText = typeof doc.prompt_text === "string" ? doc.prompt_text : "";
++  if (!promptText.trim()) {
++    problems.push("prompt_text is required and must not be empty");
++  } else if (promptText.length > 20_000) {
++    problems.push("prompt_text is longer than 20,000 characters");
++  }
++
++  const rawCases = Array.isArray(doc.cases) ? doc.cases : null;
++  if (!rawCases || rawCases.length === 0) {
++    problems.push("cases must be a non-empty list");
++  } else if (rawCases.length > limits.maxCases) {
++    problems.push(`at most ${limits.maxCases} cases are allowed in one upload (found ${rawCases.length})`);
++  }
++
++  const seen = new Set<string>();
++  const cases: Case[] = [];
++  (rawCases ?? []).forEach((item, index) => {
++    const where = `cases[${index}]`;
++    if (!item || typeof item !== "object" || Array.isArray(item)) {
++      problems.push(`${where} must be a mapping`);
++      return;
++    }
++    const entry = item as Record<string, unknown>;
++    const id = entry.id === undefined || entry.id === null ? "" : String(entry.id).trim();
++    if (!id) {
++      problems.push(`${where} needs an id`);
++      return;
++    }
++    if (!/^[A-Za-z0-9_.-]{1,80}$/.test(id)) {
++      problems.push(`case "${id}": the id may only use letters, digits, and _ . -`);
++    }
++    if (seen.has(id)) problems.push(`case "${id}" is listed twice`);
++    seen.add(id);
++
++    const varsRaw = entry.vars ?? {};
++    if (typeof varsRaw !== "object" || Array.isArray(varsRaw)) {
++      problems.push(`case "${id}": vars must be a mapping of name to text`);
++    }
++    const vars: Record<string, string> = Object.fromEntries(
++      Object.entries(typeof varsRaw === "object" && varsRaw ? varsRaw : {}).map(([k, v]) => [k, String(v)]),
++    );
++
++    for (const match of promptText.matchAll(PLACEHOLDER)) {
++      if (!(match[1] in vars)) {
++        problems.push(`case "${id}": the prompt uses {{${match[1]}}} but vars does not define it`);
++      }
++    }
++
++    const expect: Expectation[] = [];
++    const rawExpect = entry.expect ?? [];
++    if (!Array.isArray(rawExpect)) {
++      problems.push(`case "${id}": expect must be a list`);
++    } else {
++      rawExpect.forEach((e, j) => {
++        const where2 = `case "${id}", expectation ${j + 1}`;
++        if (!e || typeof e !== "object" || typeof (e as { type?: unknown }).type !== "string") {
++          problems.push(`${where2} needs a type`);
++          return;
++        }
++        const { type, ...params } = e as Record<string, unknown> & { type: string };
++        if (!SCORER_TYPES.has(type)) {
++          problems.push(`${where2}: unknown type "${type}"`);
++          return;
++        }
++        const issue = checkParams(type, params);
++        if (issue) problems.push(`${where2}: ${issue}`);
++        expect.push({ type, ...params });
++      });
++    }
++
++    cases.push({
++      id,
++      vars,
++      expect,
++      tags: Array.isArray(entry.tags) ? entry.tags.map(String) : [],
++    });
++  });
++
++  if (problems.length > 0) throw new SuiteValidationError(problems.slice(0, 25));
++
++  return {
++    name: slugify(typeof doc.name === "string" && doc.name.trim() ? doc.name : "upload"),
++    promptPath: "(uploaded)",
++    promptText,
++    cases,
++  };
++}
++
++function checkParams(type: string, p: Record<string, unknown>): string | null {
++  switch (type) {
++    case "judge":
++      return typeof p.rubric === "string" && p.rubric.trim() ? null : "judge needs a rubric (a sentence describing a good answer)";
++    case "contains_all":
++    case "contains_any":
++    case "forbidden":
++      return Array.isArray(p.values) && p.values.length > 0 ? null : `${type} needs a non-empty values list`;
++    case "regex":
++      if (typeof p.pattern !== "string") return "regex needs a pattern";
++      try {
++        new RegExp(p.pattern);
++        return null;
++      } catch {
++        return "pattern is not a valid regular expression";
++      }
++    case "max_words":
++      return Number.isFinite(Number(p.limit)) ? null : "max_words needs a numeric limit";
++    case "exact":
++      return p.expected === undefined ? "exact needs an expected value" : null;
++    case "json_valid":
++      return p.required_keys === undefined || Array.isArray(p.required_keys) ? null : "required_keys must be a list";
++    default:
++      return null;
++  }
++}
++
++export function slugify(name: string): string {
++  const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
++  return slug || "upload";
++}
+diff --git a/src/lib/jobs/core.ts b/src/lib/jobs/core.ts
+new file mode 100644
+index 0000000..ff8bc85
+--- /dev/null
++++ b/src/lib/jobs/core.ts
+@@ -0,0 +1,145 @@
++import type { Suite } from "../eval/models";
++import { parseUploadedSuite, SuiteValidationError, type UploadLimits } from "../eval/suite-yaml";
++
++export type UploadStatus = "queued" | "running" | "done" | "failed";
++
++export interface UploadRecord {
++  id: number;
++  userId: number;
++  filename: string;
++  suiteName: string;
++  yaml: string;
++  status: UploadStatus;
++  error: string | null;
++  runId: number | null;
++  createdAt: Date;
++  updatedAt: Date;
++}
++
++/** Everything the job code needs from the database. The Prisma version lives in prisma-store.ts. */
++export interface JobStore {
++  createUpload(data: { userId: number; filename: string; suiteName: string; yaml: string }): Promise<UploadRecord>;
++  updateUpload(id: number, data: Partial<Pick<UploadRecord, "status" | "error" | "runId">>): Promise<void>;
++  findUpload(id: number): Promise<UploadRecord | null>;
++  listUploadsWithStatus(statuses: UploadStatus[]): Promise<UploadRecord[]>;
++  countUploadsSince(userId: number, since: Date): Promise<number>;
++}
++
++/** Runs a parsed suite for a user and returns the new run id. */
++export type ExecuteSuite = (suite: Suite, userId: number) => Promise<number>;
++
++export class QuotaExceededError extends Error {}
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++const MAX_ERROR_LENGTH = 500;
++
++/** Runs uploads one at a time, so a burst of uploads cannot run many model calls in parallel. */
++export class SerialQueue {
++  private tail: Promise<void> = Promise.resolve();
++  private pending = 0;
++
++  enqueue(task: () => Promise<void>): void {
++    this.pending++;
++    this.tail = this.tail
++      .then(task)
++      .catch((err) => console.error("[jobs] task failed:", err))
++      .finally(() => {
++        this.pending--;
++      });
++  }
++
++  get size(): number {
++    return this.pending;
++  }
++
++  /** Resolves when everything queued so far has finished. */
++  idle(): Promise<void> {
++    return this.tail;
++  }
++}
++
++/** Parses the uploaded YAML, checks the daily quota, stores the upload as queued, and schedules it. */
++export async function submitUpload(
++  input: { userId: number; filename: string; yaml: string },
++  deps: {
++    store: JobStore;
++    limits: UploadLimits;
++    dailyLimit: number;
++    enqueue: (task: () => Promise<void>) => void;
++    execute: ExecuteSuite;
++    now?: Date;
++  },
++): Promise<UploadRecord> {
++  // Validate first, so the user gets problems back immediately and nothing is stored for a bad file.
++  const suite = parseUploadedSuite(input.yaml, deps.limits);
++
++  const now = deps.now ?? new Date();
++  const used = await deps.store.countUploadsSince(input.userId, new Date(now.getTime() - DAY_MS));
++  if (used >= deps.dailyLimit) {
++    throw new QuotaExceededError(
++      `You have used today's ${deps.dailyLimit} runs. Try again tomorrow.`,
++    );
++  }
++
++  const upload = await deps.store.createUpload({
++    userId: input.userId,
++    filename: input.filename,
++    suiteName: suite.name,
++    yaml: input.yaml,
++  });
++
++  deps.enqueue(() => runUpload(upload.id, deps));
++  return upload;
++}
++
++/** Executes one upload and records the outcome. Never throws: failures are stored on the upload. */
++export async function runUpload(
++  id: number,
++  deps: { store: JobStore; limits: UploadLimits; execute: ExecuteSuite },
++): Promise<void> {
++  const upload = await deps.store.findUpload(id);
++  if (!upload || upload.status === "done" || upload.status === "failed") return;
++
++  await deps.store.updateUpload(id, { status: "running", error: null });
++  try {
++    const suite = parseUploadedSuite(upload.yaml, deps.limits);
++    const runId = await deps.execute(suite, upload.userId);
++    await deps.store.updateUpload(id, { status: "done", runId });
++  } catch (err) {
++    await deps.store.updateUpload(id, { status: "failed", error: describeError(err) });
++  }
++}
++
++/**
++ * After a restart: uploads that were running are marked failed (their work was lost),
++ * and uploads still waiting in the queue are scheduled again.
++ */
++export async function recoverUploads(deps: {
++  store: JobStore;
++  limits: UploadLimits;
++  execute: ExecuteSuite;
++  enqueue: (task: () => Promise<void>) => void;
++}): Promise<{ requeued: number; interrupted: number }> {
++  const stale = await deps.store.listUploadsWithStatus(["queued", "running"]);
++  let requeued = 0;
++  let interrupted = 0;
++  for (const upload of stale) {
++    if (upload.status === "running") {
++      await deps.store.updateUpload(upload.id, {
++        status: "failed",
++        error: "The server restarted before this run finished. Upload the file again.",
++      });
++      interrupted++;
++    } else {
++      deps.enqueue(() => runUpload(upload.id, deps));
++      requeued++;
++    }
++  }
++  return { requeued, interrupted };
++}
++
++export function describeError(err: unknown): string {
++  if (err instanceof SuiteValidationError) return err.problems.join("; ");
++  const message = err instanceof Error ? err.message : String(err);
++  return message.length > MAX_ERROR_LENGTH ? `${message.slice(0, MAX_ERROR_LENGTH)}…` : message;
++}
+diff --git a/src/lib/jobs/index.ts b/src/lib/jobs/index.ts
+new file mode 100644
+index 0000000..6cb417f
+--- /dev/null
++++ b/src/lib/jobs/index.ts
+@@ -0,0 +1,45 @@
++import { runSuiteAndStore } from "../eval/service";
++import type { UploadLimits } from "../eval/suite-yaml";
++import { SerialQueue, recoverUploads as recoverCore, submitUpload as submitCore, type ExecuteSuite } from "./core";
++import { prismaJobStore } from "./prisma-store";
++
++// One queue for the whole server. Stored on globalThis so Next.js dev reloads do not create a second one.
++const holder = globalThis as unknown as { __promptEvalQueue?: SerialQueue };
++const queue = (holder.__promptEvalQueue ??= new SerialQueue());
++
++function intEnv(name: string, fallback: number): number {
++  const parsed = Number(process.env[name]);
++  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
++}
++
++export function uploadLimits(): { limits: UploadLimits; dailyLimit: number } {
++  return {
++    limits: { maxBytes: 100_000, maxCases: intEnv("EVAL_MAX_UPLOAD_CASES", 25) },
++    dailyLimit: intEnv("EVAL_DAILY_UPLOAD_LIMIT", 5),
++  };
++}
++
++/** Uploads are run with the server's API keys and stored per user. They never compare with repo baselines. */
++const execute: ExecuteSuite = async (suite, userId) => {
++  const outcome = await runSuiteAndStore(suite, { userId, compareToBaseline: false, useCache: true });
++  return outcome.runId;
++};
++
++export function submitUpload(userId: number, filename: string, yaml: string) {
++  const { limits, dailyLimit } = uploadLimits();
++  return submitCore(
++    { userId, filename, yaml },
++    { store: prismaJobStore, limits, dailyLimit, enqueue: (task) => queue.enqueue(task), execute },
++  );
++}
++
++/** Called once when the server starts. See src/instrumentation.ts. */
++export function recoverUploads() {
++  const { limits } = uploadLimits();
++  return recoverCore({
++    store: prismaJobStore,
++    limits,
++    execute,
++    enqueue: (task) => queue.enqueue(task),
++  });
++}
+diff --git a/src/lib/jobs/prisma-store.ts b/src/lib/jobs/prisma-store.ts
+new file mode 100644
+index 0000000..df73b71
+--- /dev/null
++++ b/src/lib/jobs/prisma-store.ts
+@@ -0,0 +1,36 @@
++import { prisma } from "@/lib/db";
++import type { JobStore, UploadRecord, UploadStatus } from "./core";
++
++type UploadRow = Awaited<ReturnType<typeof prisma.upload.findFirstOrThrow>>;
++
++const toRecord = (row: UploadRow): UploadRecord => ({ ...row, status: row.status as UploadStatus });
++
++export const prismaJobStore: JobStore = {
++  async createUpload(data) {
++    const row = await prisma.upload.create({ data: { ...data, status: "queued" } });
++    return toRecord(row);
++  },
++  async updateUpload(id, data) {
++    await prisma.upload.update({ where: { id }, data });
++  },
++  async findUpload(id) {
++    const row = await prisma.upload.findUnique({ where: { id } });
++    return row ? toRecord(row) : null;
++  },
++  async listUploadsWithStatus(statuses) {
++    const rows = await prisma.upload.findMany({ where: { status: { in: statuses } } });
++    return rows.map(toRecord);
++  },
++  async countUploadsSince(userId, since) {
++    return prisma.upload.count({ where: { userId, createdAt: { gte: since } } });
++  },
++};
++
++export async function listUploadsForUser(userId: number, take = 25): Promise<UploadRecord[]> {
++  const rows = await prisma.upload.findMany({
++    where: { userId },
++    orderBy: { createdAt: "desc" },
++    take,
++  });
++  return rows.map(toRecord);
++}
+diff --git a/src/middleware.ts b/src/middleware.ts
+new file mode 100644
+index 0000000..a84cfd6
+--- /dev/null
++++ b/src/middleware.ts
+@@ -0,0 +1,24 @@
++import { NextResponse, type NextRequest } from "next/server";
++import { SESSION_COOKIE, verifySession } from "./lib/auth/session";
++import { isPublicPath } from "./lib/auth/paths";
++
++/** Everything except public pages requires a signed-in user. Pages redirect to /login; API calls get 401. */
++export async function middleware(request: NextRequest) {
++  const { pathname } = request.nextUrl;
++  if (isPublicPath(pathname)) return NextResponse.next();
++
++  const session = await verifySession(request.cookies.get(SESSION_COOKIE)?.value, process.env.AUTH_SECRET ?? "");
++  if (session) return NextResponse.next();
++
++  if (pathname.startsWith("/api/")) {
++    return NextResponse.json({ error: "Sign in first." }, { status: 401 });
++  }
++  const login = request.nextUrl.clone();
++  login.pathname = "/login";
++  login.search = "";
++  return NextResponse.redirect(login);
++}
++
++export const config = {
++  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
++};
+diff --git a/tests/auth-password.test.ts b/tests/auth-password.test.ts
+new file mode 100644
+index 0000000..81dd7ce
+--- /dev/null
++++ b/tests/auth-password.test.ts
+@@ -0,0 +1,26 @@
++import { describe, expect, it } from "vitest";
++import { hashPassword, verifyPassword } from "../src/lib/auth/password";
++
++describe("password hashing", () => {
++  it("verifies the right password", async () => {
++    const stored = await hashPassword("correct horse");
++    expect(await verifyPassword("correct horse", stored)).toBe(true);
++  });
++
++  it("rejects a wrong password", async () => {
++    const stored = await hashPassword("correct horse");
++    expect(await verifyPassword("battery staple", stored)).toBe(false);
++  });
++
++  it("never stores the plain password and salts each hash", async () => {
++    const a = await hashPassword("same-password");
++    const b = await hashPassword("same-password");
++    expect(a).not.toContain("same-password");
++    expect(a).not.toBe(b);
++  });
++
++  it("rejects malformed stored values", async () => {
++    expect(await verifyPassword("x", "not-a-hash")).toBe(false);
++    expect(await verifyPassword("x", "md5$abc$def")).toBe(false);
++  });
++});
+diff --git a/tests/auth-session.test.ts b/tests/auth-session.test.ts
+new file mode 100644
+index 0000000..24c0911
+--- /dev/null
++++ b/tests/auth-session.test.ts
+@@ -0,0 +1,82 @@
++import { describe, expect, it } from "vitest";
++import { isStrongSecret, signSession, verifySession } from "../src/lib/auth/session";
++import { isPublicPath } from "../src/lib/auth/paths";
++import { validateLogin, validateSignup } from "../src/lib/auth/validation";
++
++const SECRET = "x".repeat(40);
++const NOW = 1_800_000_000_000;
++
++describe("session tokens", () => {
++  it("round-trips the user id", async () => {
++    const token = await signSession(42, SECRET, NOW);
++    expect(await verifySession(token, SECRET, NOW)).toEqual({ userId: 42 });
++  });
++
++  it("rejects a token signed with another secret", async () => {
++    const token = await signSession(42, SECRET, NOW);
++    expect(await verifySession(token, "y".repeat(40), NOW)).toBeNull();
++  });
++
++  it("rejects a tampered payload", async () => {
++    const token = await signSession(42, SECRET, NOW);
++    const [, sig] = token.split(".");
++    const forged = Buffer.from(JSON.stringify({ uid: 1, exp: 9_999_999_999 })).toString("base64url");
++    expect(await verifySession(`${forged}.${sig}`, SECRET, NOW)).toBeNull();
++  });
++
++  it("rejects expired tokens", async () => {
++    const token = await signSession(42, SECRET, NOW, 60);
++    expect(await verifySession(token, SECRET, NOW + 61_000)).toBeNull();
++  });
++
++  it("rejects missing or weak secrets", async () => {
++    const token = await signSession(42, SECRET, NOW);
++    expect(await verifySession(undefined, SECRET, NOW)).toBeNull();
++    expect(await verifySession(token, "short", NOW)).toBeNull();
++    expect(isStrongSecret("short")).toBe(false);
++  });
++});
++
++describe("public paths", () => {
++  it("opens login, signup and health only", () => {
++    expect(isPublicPath("/login")).toBe(true);
++    expect(isPublicPath("/signup")).toBe(true);
++    expect(isPublicPath("/api/health")).toBe(true);
++    expect(isPublicPath("/")).toBe(false);
++    expect(isPublicPath("/upload")).toBe(false);
++    expect(isPublicPath("/api/runs")).toBe(false);
++  });
++});
++
++describe("signup validation", () => {
++  const good = { email: " Ada@Example.com ", password: "longenough", name: " Ada " };
++
++  it("normalises email and name", () => {
++    const r = validateSignup(good);
++    expect(r).toEqual({ ok: true, value: { email: "ada@example.com", name: "Ada", password: "longenough" } });
++  });
++
++  it("rejects a bad email", () => {
++    expect(validateSignup({ ...good, email: "not-an-email" })).toMatchObject({ ok: false });
++  });
++
++  it("requires at least 8 password characters", () => {
++    const r = validateSignup({ ...good, password: "short" });
++    expect(r).toMatchObject({ ok: false, error: expect.stringContaining("8 characters") });
++  });
++
++  it("rejects an empty name", () => {
++    expect(validateSignup({ ...good, name: "   " })).toMatchObject({ ok: false });
++  });
++});
++
++describe("login validation", () => {
++  it("requires both fields", () => {
++    expect(validateLogin({ email: "", password: "x" })).toMatchObject({ ok: false });
++    expect(validateLogin({ email: "a@b.co", password: "" })).toMatchObject({ ok: false });
++    expect(validateLogin({ email: " A@B.co ", password: "x" })).toEqual({
++      ok: true,
++      value: { email: "a@b.co", password: "x" },
++    });
++  });
++});
+diff --git a/tests/jobs.test.ts b/tests/jobs.test.ts
+new file mode 100644
+index 0000000..7580a43
+--- /dev/null
++++ b/tests/jobs.test.ts
+@@ -0,0 +1,164 @@
++import { describe, expect, it } from "vitest";
++import {
++  QuotaExceededError,
++  SerialQueue,
++  describeError,
++  recoverUploads,
++  runUpload,
++  submitUpload,
++  type JobStore,
++  type UploadRecord,
++} from "../src/lib/jobs/core";
++import type { Suite } from "../src/lib/eval/models";
++
++const LIMITS = { maxBytes: 100_000, maxCases: 5 };
++const YAML_OK = `name: demo\nprompt_text: "Say hi to {{name}}"\ncases:\n  - id: c1\n    vars: {name: "Ada"}\n    expect:\n      - {type: contains_all, values: ["Ada"]}\n`;
++
++/** In-memory JobStore, so the job logic can be tested without a database. */
++function memoryStore(): JobStore & { rows: UploadRecord[] } {
++  const rows: UploadRecord[] = [];
++  let nextId = 1;
++  return {
++    rows,
++    async createUpload(data) {
++      const now = new Date();
++      const row: UploadRecord = { ...data, id: nextId++, status: "queued", error: null, runId: null, createdAt: now, updatedAt: now };
++      rows.push(row);
++      return { ...row };
++    },
++    async updateUpload(id, data) {
++      const row = rows.find((r) => r.id === id);
++      if (row) Object.assign(row, data);
++    },
++    async findUpload(id) {
++      const row = rows.find((r) => r.id === id);
++      return row ? { ...row } : null;
++    },
++    async listUploadsWithStatus(statuses) {
++      return rows.filter((r) => statuses.includes(r.status)).map((r) => ({ ...r }));
++    },
++    async countUploadsSince(userId, since) {
++      return rows.filter((r) => r.userId === userId && r.createdAt >= since).length;
++    },
++  };
++}
++
++const okExecute = async (_suite: Suite, _userId: number) => 77;
++
++describe("submitUpload", () => {
++  it("stores a valid upload as queued and schedules it", async () => {
++    const store = memoryStore();
++    const tasks: Array<() => Promise<void>> = [];
++    const upload = await submitUpload(
++      { userId: 1, filename: "demo.yaml", yaml: YAML_OK },
++      { store, limits: LIMITS, dailyLimit: 5, enqueue: (t) => tasks.push(t), execute: okExecute },
++    );
++    expect(upload.status).toBe("queued");
++    expect(upload.suiteName).toBe("demo");
++    expect(tasks).toHaveLength(1);
++
++    await tasks[0]();
++    expect(store.rows[0]).toMatchObject({ status: "done", runId: 77 });
++  });
++
++  it("stores nothing for an invalid file", async () => {
++    const store = memoryStore();
++    await expect(
++      submitUpload(
++        { userId: 1, filename: "bad.yaml", yaml: "name: x\n" },
++        { store, limits: LIMITS, dailyLimit: 5, enqueue: () => {}, execute: okExecute },
++      ),
++    ).rejects.toThrow();
++    expect(store.rows).toHaveLength(0);
++  });
++
++  it("enforces the daily quota per user", async () => {
++    const store = memoryStore();
++    const now = new Date("2026-12-19T12:00:00Z");
++    const deps = { store, limits: LIMITS, dailyLimit: 2, enqueue: () => {}, execute: okExecute, now };
++    await submitUpload({ userId: 1, filename: "a.yaml", yaml: YAML_OK }, deps);
++    await submitUpload({ userId: 1, filename: "a.yaml", yaml: YAML_OK }, deps);
++    await expect(submitUpload({ userId: 1, filename: "a.yaml", yaml: YAML_OK }, deps)).rejects.toBeInstanceOf(QuotaExceededError);
++
++    // Another user is not affected by the first user's usage.
++    await expect(submitUpload({ userId: 2, filename: "a.yaml", yaml: YAML_OK }, deps)).resolves.toBeDefined();
++  });
++
++  it("does not count uploads older than 24 hours against the quota", async () => {
++    const store = memoryStore();
++    await submitUpload({ userId: 1, filename: "a.yaml", yaml: YAML_OK }, { store, limits: LIMITS, dailyLimit: 1, enqueue: () => {}, execute: okExecute });
++    // The store stamps rows with the real clock, so age the first upload explicitly.
++    store.rows[0].createdAt = new Date("2026-12-17T10:00:00Z");
++    await expect(
++      submitUpload({ userId: 1, filename: "a.yaml", yaml: YAML_OK }, { store, limits: LIMITS, dailyLimit: 1, enqueue: () => {}, execute: okExecute, now: new Date("2026-12-19T10:00:00Z") }),
++    ).resolves.toBeDefined();
++  });
++});
++
++describe("runUpload", () => {
++  it("records the failure message when execution throws", async () => {
++    const store = memoryStore();
++    const upload = await store.createUpload({ userId: 1, filename: "a.yaml", suiteName: "demo", yaml: YAML_OK });
++    await runUpload(upload.id, { store, limits: LIMITS, execute: async () => { throw new Error("Missing GEMINI_API_KEY"); } });
++    expect(store.rows[0]).toMatchObject({ status: "failed", error: "Missing GEMINI_API_KEY" });
++  });
++
++  it("does nothing for uploads that already finished", async () => {
++    const store = memoryStore();
++    const upload = await store.createUpload({ userId: 1, filename: "a.yaml", suiteName: "demo", yaml: YAML_OK });
++    await store.updateUpload(upload.id, { status: "done", runId: 5 });
++    let called = false;
++    await runUpload(upload.id, { store, limits: LIMITS, execute: async () => { called = true; return 1; } });
++    expect(called).toBe(false);
++  });
++});
++
++describe("recoverUploads", () => {
++  it("fails interrupted runs and re-queues waiting ones", async () => {
++    const store = memoryStore();
++    const a = await store.createUpload({ userId: 1, filename: "a.yaml", suiteName: "a", yaml: YAML_OK });
++    const b = await store.createUpload({ userId: 1, filename: "b.yaml", suiteName: "b", yaml: YAML_OK });
++    await store.updateUpload(a.id, { status: "running" });
++
++    const tasks: Array<() => Promise<void>> = [];
++    const result = await recoverUploads({ store, limits: LIMITS, execute: okExecute, enqueue: (t) => tasks.push(t) });
++
++    expect(result).toEqual({ requeued: 1, interrupted: 1 });
++    expect(store.rows.find((r) => r.id === a.id)).toMatchObject({ status: "failed" });
++    expect(store.rows.find((r) => r.id === b.id)?.status).toBe("queued");
++    await tasks[0]();
++    expect(store.rows.find((r) => r.id === b.id)).toMatchObject({ status: "done", runId: 77 });
++  });
++});
++
++describe("SerialQueue", () => {
++  it("runs tasks one after another, in order", async () => {
++    const q = new SerialQueue();
++    const order: string[] = [];
++    const slow = async (name: string, ms: number) => {
++      order.push(`${name}:start`);
++      await new Promise((r) => setTimeout(r, ms));
++      order.push(`${name}:end`);
++    };
++    q.enqueue(() => slow("a", 30));
++    q.enqueue(() => slow("b", 5));
++    await q.idle();
++    expect(order).toEqual(["a:start", "a:end", "b:start", "b:end"]);
++    expect(q.size).toBe(0);
++  });
++
++  it("keeps running after a task throws", async () => {
++    const q = new SerialQueue();
++    let ran = false;
++    q.enqueue(async () => { throw new Error("boom"); });
++    q.enqueue(async () => { ran = true; });
++    await q.idle();
++    expect(ran).toBe(true);
++  });
++});
++
++describe("describeError", () => {
++  it("shortens very long messages", () => {
++    expect(describeError(new Error("x".repeat(2000))).length).toBeLessThanOrEqual(501);
++  });
++});
+diff --git a/tests/suite-yaml.test.ts b/tests/suite-yaml.test.ts
+new file mode 100644
+index 0000000..6939dcd
+--- /dev/null
++++ b/tests/suite-yaml.test.ts
+@@ -0,0 +1,85 @@
++import { describe, expect, it } from "vitest";
++import { SuiteValidationError, parseUploadedSuite } from "../src/lib/eval/suite-yaml";
++
++const LIMITS = { maxBytes: 100_000, maxCases: 5 };
++
++const VALID = `
++name: Refund Policy Check
++prompt_text: |
++  Summarize the document in at most 50 words.
++  Document: {{document}}
++cases:
++  - id: refund-001
++    vars:
++      document: "Returns within 30 days."
++    expect:
++      - {type: contains_all, values: ["30 days"]}
++      - {type: judge, rubric: "Only facts from the document.", min_score: 4}
++`;
++
++function problemsOf(text: string, limits = LIMITS): string[] {
++  try {
++    parseUploadedSuite(text, limits);
++    return [];
++  } catch (err) {
++    if (err instanceof SuiteValidationError) return err.problems;
++    throw err;
++  }
++}
++
++describe("parseUploadedSuite", () => {
++  it("accepts a valid suite and slugs its name", () => {
++    const suite = parseUploadedSuite(VALID, LIMITS);
++    expect(suite.name).toBe("refund-policy-check");
++    expect(suite.promptText).toContain("{{document}}");
++    expect(suite.cases[0].vars.document).toBe("Returns within 30 days.");
++    expect(suite.cases[0].expect.map((e) => e.type)).toEqual(["contains_all", "judge"]);
++  });
++
++  it("refuses prompt file paths, which would let users read server files", () => {
++    const text = `name: x\nprompt: prompts/summarize.txt\ncases:\n  - id: a\n    vars: {document: "d"}\n`;
++    expect(problemsOf(text).join(" ")).toContain("prompt_text");
++  });
++
++  it("requires a non-empty prompt_text", () => {
++    expect(problemsOf("name: x\nprompt_text: '   '\ncases:\n  - id: a\n").join(" ")).toContain("prompt_text is required");
++  });
++
++  it("reports a placeholder with no matching variable", () => {
++    const text = VALID.replace("vars:\n      document: \"Returns within 30 days.\"", "vars: {}");
++    expect(problemsOf(text).join(" ")).toContain("{{document}}");
++  });
++
++  it("reports unknown expectation types and missing judge rubrics", () => {
++    const text = VALID.replace("type: judge, rubric: \"Only facts from the document.\", min_score: 4", "type: vibes");
++    expect(problemsOf(text).join(" ")).toContain('unknown type "vibes"');
++    const noRubric = VALID.replace("rubric: \"Only facts from the document.\", ", "");
++    expect(problemsOf(noRubric).join(" ")).toContain("rubric");
++  });
++
++  it("enforces the case limit", () => {
++    const cases = Array.from({ length: 6 }, (_, i) => `  - id: c${i}\n    vars: {document: "x"}`).join("\n");
++    const text = `name: big\nprompt_text: "{{document}}"\ncases:\n${cases}\n`;
++    expect(problemsOf(text).join(" ")).toContain("at most 5 cases");
++  });
++
++  it("rejects duplicate ids and unsafe ids", () => {
++    const text = `name: x\nprompt_text: "hi"\ncases:\n  - id: a\n  - id: a\n  - id: "../etc"\n`;
++    const message = problemsOf(text).join(" ");
++    expect(message).toContain('"a" is listed twice');
++    expect(message).toContain("letters, digits");
++  });
++
++  it("rejects invalid YAML with a readable message", () => {
++    expect(problemsOf("name: [unclosed").join(" ")).toContain("not valid YAML");
++  });
++
++  it("rejects files over the size limit", () => {
++    expect(problemsOf(VALID, { maxBytes: 20, maxCases: 5 }).join(" ")).toContain("larger than");
++  });
++
++  it("rejects a bad regular expression", () => {
++    const text = `name: x\nprompt_text: "hi"\ncases:\n  - id: a\n    expect:\n      - {type: regex, pattern: "(["}\n`;
++    expect(problemsOf(text).join(" ")).toContain("not a valid regular expression");
++  });
++});

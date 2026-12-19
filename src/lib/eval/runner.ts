@@ -37,6 +37,7 @@ export class Runner {
       model: opts.judgeModel ?? this.cfg.judgeModel,
       temperature: this.cfg.judgeTemperature,
       runs: this.cfg.judgeRuns,
+      maxTokens: this.cfg.maxTokens,
       cache: this.cache,
     };
 

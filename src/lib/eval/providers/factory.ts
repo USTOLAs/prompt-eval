@@ -1,7 +1,7 @@
-
-import type { Provider } from "./types";
+﻿import type { Provider } from "./types";
 import { AnthropicProvider } from "./anthropic";
 import { GeminiProvider } from "./gemini";
+import { IntellectProvider } from "./intellect";
 import type { ProviderName } from "../config";
 
 export function createProvider(name: ProviderName): Provider {
@@ -18,6 +18,9 @@ export function createProvider(name: ProviderName): Provider {
 
       return new AnthropicProvider({ apiKey });
     }
+
+    case "intellect":
+      return new IntellectProvider();
 
     default:
       throw new Error(`Unsupported provider: ${name}`);

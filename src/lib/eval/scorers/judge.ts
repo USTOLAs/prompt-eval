@@ -25,6 +25,8 @@ export interface JudgeContext {
   model: string;
   temperature: number;
   runs: number;
+  /** Output budget per judge call. Thinking models draw on it too. */
+  maxTokens?: number;
   cache?: Cache | null;
 }
 
@@ -52,7 +54,7 @@ async function oneRun(prompt: string, runIdx: number, ctx: JudgeContext): Promis
   const comp = await ctx.provider.complete(prompt, {
     model: ctx.model,
     temperature: ctx.temperature,
-    maxTokens: 300,
+    maxTokens: ctx.maxTokens ?? 1024,
   });
   const judgment = parseJudgment(comp.text);
   if (ctx.cache) await ctx.cache.set(key, judgment);
