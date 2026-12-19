@@ -58,7 +58,7 @@ Built with Next.js 15, TypeScript, Prisma, and PostgreSQL. Supports Google Gemin
  
 - Node.js 20 or later
 - PostgreSQL 14 or later (a local install or Docker)
-- An API key for Gemini and/or Anthropic
+- An API key for Gemini and/or Anthropic and what you want just change the .env according you 
  
 ### Setup
  
